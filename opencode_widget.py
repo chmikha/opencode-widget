@@ -1061,7 +1061,7 @@ class Widget(Gtk.Window):
         import subprocess
         try:
             p = subprocess.Popen(
-                ["spd-say", "-r", "10", "-p", "0"],
+                ["spd-say", "-e", "-r", "10", "-p", "0"],
                 stdin=subprocess.PIPE,
             )
         except FileNotFoundError:
@@ -1404,8 +1404,6 @@ class Widget(Gtk.Window):
             )
 
     def on_send(self, _widget):
-        if self._busy:
-            return
         self._stop_speech()
         text = self.entry_buf.get_text(
             self.entry_buf.get_start_iter(), self.entry_buf.get_end_iter(), False
@@ -1417,26 +1415,32 @@ class Widget(Gtk.Window):
             self._handle_slash(text)
             return
         self.entry_buf.set_text("")
-        self.entry_view.set_sensitive(False)
-        self._started = False
-        self._pending = ""
-        self._cur_reply = []
-        self._usage = None
-        self._error_shown = False
-        self._busy = True
+        busy = self._busy
+        if not busy:
+            self._started = False
+            self._pending = ""
+            self._cur_reply = []
+            self._usage = None
+            self._error_shown = False
+            self._busy = True
+            if self._buffer.get_char_count() > 0:
+                self._insert("\n")
+            self._insert("You\n", "you")
+            self._insert(text + "\n\n", "ai")
+            self._insert("OpenCode\n", "ai")
+            self._reply_mark = self._buffer.create_mark(None, self._buffer.get_end_iter(), True)
+            self.update_status()
+            self._start_sse()
+        else:
+            # Allow steering/queuing a follow-up while a reply is in flight.
+            if self._buffer.get_char_count() > 0:
+                self._insert("\n")
+            self._insert("You\n", "you")
+            self._insert(text + "\n\n", "ai")
+            self._insert("(queued)\n", "meta")
+        threading.Thread(target=self._send_worker, args=(text, busy), daemon=True).start()
 
-        if self._buffer.get_char_count() > 0:
-            self._insert("\n")
-        self._insert("You\n", "you")
-        self._insert(text + "\n\n", "ai")
-        self._insert("OpenCode\n", "ai")
-        self._reply_mark = self._buffer.create_mark(None, self._buffer.get_end_iter(), True)
-        self.update_status()
-
-        self._start_sse()
-        threading.Thread(target=self._send_worker, args=(text,), daemon=True).start()
-
-    def _send_worker(self, text):
+    def _send_worker(self, text, busy=False):
         self._ensure_session()
         ref = self._model_ref(self.model)
         if ref:
@@ -1447,7 +1451,10 @@ class Widget(Gtk.Window):
             f"/api/session/{self.sid}/prompt", {"text": text}
         )
         if status not in (200, 201):
-            GLib.idle_add(self._send_failed, status, body)
+            if busy:
+                GLib.idle_add(self._insert, f"[send failed ({status}): {body}]\n", "meta")
+            else:
+                GLib.idle_add(self._send_failed, status, body)
 
     def _send_failed(self, status, body):
         self._insert(f"[send failed ({status}): {body}]\n", "meta")
