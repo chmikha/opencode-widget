@@ -1368,8 +1368,12 @@ class Widget(Gtk.Window):
         mini = self.minimalist
         self.toolbar.set_visible(not mini)
         self.status_box.set_visible(not mini)
+        self.scroller.set_visible(not mini)
+        self.header.set_visible(not mini)
         for btn in (self.history_btn, self.settings_btn, self.dashboard_btn, self.new_btn, self.edit_btn):
             btn.set_visible(not mini)
+        if mini:
+            self.set_size_request(260, 80)
 
     def on_toggle_minimalist(self, chk):
         self.minimalist = chk.get_active()
