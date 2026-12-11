@@ -864,6 +864,16 @@ class Widget(Gtk.Window):
         self.autostart_check.connect("toggled", self.on_toggle_autostart)
         box.pack_start(self.autostart_check, False, False, 0)
 
+        self.mcp_check = Gtk.CheckButton(label="Enable MCP servers")
+        self.mcp_check.set_active(True)
+        self.mcp_check.connect("toggled", self.on_toggle_mcp)
+        box.pack_start(self.mcp_check, False, False, 0)
+
+        self.plugins_check = Gtk.CheckButton(label="Enable plugins")
+        self.plugins_check.set_active(True)
+        self.plugins_check.connect("toggled", self.on_toggle_plugins)
+        box.pack_start(self.plugins_check, False, False, 0)
+
         box.pack_start(Gtk.Separator(), False, False, 2)
 
         copy_btn = Gtk.Button(label="Copy last reply")
@@ -1415,6 +1425,36 @@ class Widget(Gtk.Window):
 
     def on_toggle_autostart(self, chk):
         set_autostart(chk.get_active())
+
+    def on_toggle_mcp(self, chk):
+        active = chk.get_active()
+        path = os.path.expanduser("~/.config/opencode/opencode.json")
+        try:
+            with open(path) as fh:
+                data = json.load(fh)
+            for name, cfg in (data.get("mcp") or {}).items():
+                if isinstance(cfg, dict):
+                    cfg["enabled"] = bool(active)
+            with open(path, "w") as fh:
+                json.dump(data, fh, indent=2)
+                fh.write("\\n")
+        except (OSError, ValueError):
+            pass
+
+    def on_toggle_plugins(self, chk):
+        active = chk.get_active()
+        pdir = os.path.expanduser("~/.config/opencode/plugins")
+        try:
+            for name in os.listdir(pdir):
+                full = os.path.join(pdir, name)
+                if not os.path.isfile(full):
+                    continue
+                if active and name.endswith(".js.disabled"):
+                    os.rename(full, full[:-9])  # remove .disabled
+                elif (not active) and name.endswith(".js") and not name.endswith(".disabled"):
+                    os.rename(full, full + ".disabled")
+        except OSError:
+            pass
 
     def on_copy_last(self, _btn):
         if self.last_reply:
