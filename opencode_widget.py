@@ -148,7 +148,7 @@ CSS = b"""
 .status { color: #8b8f98; font-size: 11px; }
 .grip { color: rgba(255,255,255,0.55); font-size: 15px; }
 .drag-grip { color: rgba(255,255,255,0.45); font-size: 13px; }
-popover, popover.background { background-color: #1b1d23; color: #e6e6e6; }
+popover, popover.background { background-color: rgba(20, 22, 30, 0.60); color: #e6e6e6; }
 .sess-btn { padding: 4px 6px; font-size: 12px; }
 .sess-sub { color: #8b8f98; font-size: 10px; }
 """
