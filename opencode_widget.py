@@ -680,11 +680,7 @@ class Widget(Gtk.Window):
         self.dir_btn.connect("clicked", self.on_pick_dir)
         toolbar.pack_end(self.dir_btn, False, False, 0)
 
-        self.mic_btn = Gtk.Button(label="🎤")
-        self.mic_btn.set_tooltip_text("Voice input")
-        self.mic_btn.get_style_context().add_class("btn")
-        self.mic_btn.connect("clicked", self.on_mic_clicked)
-        toolbar.pack_end(self.mic_btn, False, False, 0)
+        pass
 
         panel.pack_start(toolbar, False, False, 0)
 
@@ -759,6 +755,11 @@ class Widget(Gtk.Window):
         self.placeholder_label.get_style_context().add_class("entry-placeholder")
         self.entry_overlay.add_overlay(self.placeholder_label)
         self._update_placeholder()
+        self.mic_btn = Gtk.Button(label="🎤")
+        self.mic_btn.set_tooltip_text("Voice input (Ctrl+M)")
+        self.mic_btn.get_style_context().add_class("btn")
+        self.mic_btn.connect("clicked", self.on_mic_clicked)
+        row.pack_start(self.mic_btn, False, False, 0)
         row.pack_start(self.entry_overlay, True, True, 0)
 
         panel.pack_end(row, False, False, 0)
@@ -1516,6 +1517,9 @@ class Widget(Gtk.Window):
             if event.keyval in (Gdk.KEY_k,):
                 self._buffer.set_text("")
                 return True
+            if event.keyval in (Gdk.KEY_m,):
+                self.on_mic_clicked(None)
+                return True
             if event.keyval in (Gdk.KEY_l,):
                 text = self._buffer.get_text(
                     self._buffer.get_start_iter(), self._buffer.get_end_iter(), False
@@ -1762,6 +1766,9 @@ class Widget(Gtk.Window):
 
     # --- send / stream -----------------------------------------------------
     def on_input_key(self, _widget, event):
+        if event.keyval == Gdk.KEY_m and (event.state & Gdk.ModifierType.CONTROL_MASK):
+            self.on_mic_clicked(None)
+            return True
         if event.keyval == Gdk.KEY_Return and not (event.state & Gdk.ModifierType.SHIFT_MASK):
             self.on_send(self.entry_view)
             return True
