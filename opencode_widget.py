@@ -527,6 +527,8 @@ class Widget(Gtk.Window):
         self._reply_mark = None
         self._header_timer = None
         self._speech_proc = None
+        self._record_proc = None
+        self._recording = False
         self._play_proc = None
         self._speech_file = None
         self.obs = Observability()
@@ -677,6 +679,12 @@ class Widget(Gtk.Window):
         self.dir_btn.get_style_context().add_class("btn")
         self.dir_btn.connect("clicked", self.on_pick_dir)
         toolbar.pack_end(self.dir_btn, False, False, 0)
+
+        self.mic_btn = Gtk.Button(label="🎤")
+        self.mic_btn.set_tooltip_text("Voice input")
+        self.mic_btn.get_style_context().add_class("btn")
+        self.mic_btn.connect("clicked", self.on_mic_clicked)
+        toolbar.pack_end(self.mic_btn, False, False, 0)
 
         panel.pack_start(toolbar, False, False, 0)
 
@@ -1184,7 +1192,74 @@ class Widget(Gtk.Window):
             self.dir_btn.set_tooltip_text(self.cwd)
             self._save()
             self.update_status()
+
+    def on_mic_clicked(self, _btn):
+        if self._recording:
+            self._stop_recording()
+            return
+        self._recording = True
+        self.mic_btn.set_label("⏹")
+        self.status.set_text("Listening… (click ⏹ to stop)")
+        threading.Thread(target=self._record_and_transcribe, daemon=True).start()
         dialog.destroy()
+
+    def _stop_recording(self):
+        if self._record_proc is not None:
+            try:
+                self._record_proc.terminate()
+            except OSError:
+                pass
+        self._record_proc = None
+        self._recording = False
+        GLib.idle_add(self.mic_btn.set_label, "🎤")
+        GLib.idle_add(self.update_status)
+
+    def _record_and_transcribe(self):
+        import tempfile, os, subprocess, speech_recognition as sr
+        fd, path = tempfile.mkstemp(suffix=".wav")
+        os.close(fd)
+        try:
+            proc = subprocess.Popen(
+                ["arecord", "-q", "-f", "S16_LE", "-r", "16000", "-c", "1", path],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            self._record_proc = proc
+            proc.wait()
+        except FileNotFoundError:
+            GLib.idle_add(self.status.set_text, "arecord not found")
+            self._recording = False
+            GLib.idle_add(self.mic_btn.set_label, "🎤")
+            return
+        if not self._recording:
+            # stopped early; still try transcribe partial
+            pass
+        self._record_proc = None
+        self._recording = False
+        GLib.idle_add(self.mic_btn.set_label, "🎤")
+        GLib.idle_add(self.status.set_text, "Transcribing…")
+        try:
+            r = sr.Recognizer()
+            with sr.AudioFile(path) as source:
+                audio = r.record(source)
+            text = r.recognize_google(audio)
+        except Exception as exc:
+            GLib.idle_add(self.status.set_text, f"STT failed: {exc}")
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            return
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        def _insert_text():
+            buf = self.entry_buf
+            buf.insert_at_cursor(text + " ")
+            self.entry_view.grab_focus()
+            self.update_status()
+            return False
+        GLib.idle_add(_insert_text)
 
     def update_status(self):
         base = os.path.basename(self.cwd.rstrip("/")) or self.cwd
