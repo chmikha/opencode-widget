@@ -756,7 +756,7 @@ class Widget(Gtk.Window):
         self.entry_overlay.add_overlay(self.placeholder_label)
         self._update_placeholder()
         self.mic_btn = Gtk.Button(label="🎤")
-        self.mic_btn.set_tooltip_text("Voice input (Ctrl+M)")
+        self.mic_btn.set_tooltip_text("Voice input (Ctrl+Shift+M)")
         self.mic_btn.get_style_context().add_class("btn")
         self.mic_btn.connect("clicked", self.on_mic_clicked)
         row.pack_start(self.mic_btn, False, False, 0)
@@ -1517,7 +1517,7 @@ class Widget(Gtk.Window):
             if event.keyval in (Gdk.KEY_k,):
                 self._buffer.set_text("")
                 return True
-            if event.keyval in (Gdk.KEY_m,):
+            if event.keyval in (Gdk.KEY_m,) and (event.state & Gdk.ModifierType.SHIFT_MASK):
                 self.on_mic_clicked(None)
                 return True
             if event.keyval in (Gdk.KEY_l,):
@@ -1766,7 +1766,7 @@ class Widget(Gtk.Window):
 
     # --- send / stream -----------------------------------------------------
     def on_input_key(self, _widget, event):
-        if event.keyval == Gdk.KEY_m and (event.state & Gdk.ModifierType.CONTROL_MASK):
+        if event.keyval == Gdk.KEY_m and (event.state & Gdk.ModifierType.CONTROL_MASK) and (event.state & Gdk.ModifierType.SHIFT_MASK):
             self.on_mic_clicked(None)
             return True
         if event.keyval == Gdk.KEY_Return and not (event.state & Gdk.ModifierType.SHIFT_MASK):
