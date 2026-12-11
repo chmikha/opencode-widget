@@ -11,7 +11,7 @@ right from the widget.
 ## Features
 
 - Frameless, always-on-top compact chat panel
-- Streaming replies, Stop button / `Esc` to interrupt
+- Streaming replies; press `Esc` to interrupt
 - Inline interactive prompts:
   - **Permission requests** → Allow once / Always / Reject
   - **Model questions (forms)** → option lists, checkboxes, text fields; submit inline

@@ -568,10 +568,6 @@ class Widget(Gtk.Window):
         self._update_placeholder()
         row.pack_start(self.entry_overlay, True, True, 0)
 
-        self.action_btn = Gtk.Button(label="Send")
-        self.action_btn.get_style_context().add_class("btn")
-        self.action_btn.connect("clicked", self.on_action)
-        row.pack_end(self.action_btn, False, False, 0)
         panel.pack_end(row, False, False, 0)
 
         # Status + resize grip
@@ -981,12 +977,6 @@ class Widget(Gtk.Window):
         self.view.scroll_to_mark(self._buffer.get_insert(), 0.0, False, 0.0, 0.0)
 
     # --- send / stream -----------------------------------------------------
-    def on_action(self, _btn):
-        if self._busy:
-            self._terminate()
-            return
-        self.on_send(self.entry_view)
-
     def on_input_key(self, _widget, event):
         if event.keyval == Gdk.KEY_Return and not (event.state & Gdk.ModifierType.SHIFT_MASK):
             self.on_send(self.entry_view)
@@ -1170,7 +1160,6 @@ class Widget(Gtk.Window):
         self._busy = False
         self._insert("\n", "ai")
         self.last_reply = "".join(self._cur_reply).strip()
-        self.action_btn.set_label("Send")
         self.entry_view.set_sensitive(True)
         self.update_status()
         self.entry_view.grab_focus()
@@ -1199,7 +1188,6 @@ class Widget(Gtk.Window):
             return
         self.entry_buf.set_text("")
         self.entry_view.set_sensitive(False)
-        self.action_btn.set_label("Stop")
         self._started = False
         self._pending = ""
         self._cur_reply = []
@@ -1244,7 +1232,6 @@ class Widget(Gtk.Window):
             daemon=True,
         ).start()
         self._insert("⏹ stopped\n", "meta")
-        self.action_btn.set_label("Send")
         self.entry_view.set_sensitive(True)
         self.update_status()
 
@@ -1384,7 +1371,6 @@ class Widget(Gtk.Window):
         self.last_reply = ""
         self._save()
         self._insert("New chat started.\n\n", "meta")
-        self.action_btn.set_label("Send")
         self.entry_view.set_sensitive(True)
         self.entry_view.grab_focus()
 
