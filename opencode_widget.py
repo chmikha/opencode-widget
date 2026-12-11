@@ -92,17 +92,18 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 CSS = b"""
 .root { background-color: transparent; }
 .panel {
-    background-color: rgba(24, 26, 32, 0.92);
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    border-radius: 14px;
+    background-color: rgba(20, 22, 30, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    border-radius: 18px;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
 }
 .header { padding: 8px 10px 4px 10px; }
 .title { color: #ffffff; font-weight: bold; font-size: 13px; }
 .entry {
-    background-color: rgba(0, 0, 0, 0.45);
+    background-color: rgba(255, 255, 255, 0.08);
     color: #ffffff;
-    border: 1px solid rgba(255, 255, 255, 0.20);
-    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 10px;
     padding: 7px 9px;
 }
 .entry-placeholder {
@@ -113,7 +114,7 @@ CSS = b"""
 .chat { background-color: transparent; }
 .btn {
     background-image: none;
-    background-color: rgba(255,255,255,0.10);
+    background-color: rgba(255,255,255,0.12);
     color: #ffffff;
     border: none;
     border-radius: 7px;
@@ -137,10 +138,10 @@ CSS = b"""
     background-image: none;
     background-color: rgba(255,255,255,0.08);
     color: #e6e6e6;
-    border: 1px solid rgba(255,255,255,0.14);
-    border-radius: 7px;
+    border: 1px solid rgba(255,255,255,0.22);
+    border-radius: 10px;
     min-height: 22px;
-    padding: 1px 4px;
+    padding: 1px 6px;
     font-size: 12px;
 }
 .combo button:hover { background-color: rgba(255,255,255,0.16); }
