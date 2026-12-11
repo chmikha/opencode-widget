@@ -2,15 +2,21 @@
 """OpenCode floating widget.
 
 A small, frameless, always-on-top desktop widget with a native chat panel.
-It talks to OpenCode through the CLI (`opencode run -s <session>`) and
-streams replies as they arrive. Features: model/agent pickers, session
-history, working-directory picker, thinking/auto-approve toggles, and a
-resize grip. No browser, no web view.
+It talks to the OpenCode server API: prompts are sent over HTTP and replies
+stream in through the SSE event feed. Interactive prompts (permission
+dialogs and model questions/forms) are rendered inline and answered from the
+widget. Features: model/agent pickers, session history, working-directory
+picker, thinking/auto-approve toggles, and a resize grip. No browser, no web
+view.
 """
+import base64
 import json
 import os
 import re
 import subprocess
+import threading
+import urllib.error
+import urllib.request
 import uuid
 import fcntl
 
@@ -24,6 +30,8 @@ from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 APP_DIR = os.path.expanduser("~/.local/share/opencode/widget")
 STATE_FILE = os.path.join(APP_DIR, "state.json")
 MODEL_STATE = os.path.expanduser("~/.local/state/opencode/model.json")
+SERVICE_FILE = os.path.expanduser("~/.config/opencode/service.json")
+DEFAULT_SERVER = "http://127.0.0.1:49374"
 AUTOSTART_FILE = os.path.expanduser("~/.config/autostart/opencode-widget.desktop")
 SCRIPT_PATH = os.path.abspath(__file__)
 
@@ -174,6 +182,87 @@ def _capture(cmd, cwd=None):
         return ""
 
 
+# --- server API -------------------------------------------------------------
+def _server_url():
+    env = os.environ.get("OPENCODE_SERVER")
+    if env:
+        return env.rstrip("/")
+    out = _capture(["opencode", "service", "status"])
+    for line in out.splitlines():
+        line = line.strip()
+        if line.startswith("http://") or line.startswith("https://"):
+            return line.rstrip("/")
+    return DEFAULT_SERVER
+
+
+def _service_password():
+    try:
+        with open(SERVICE_FILE) as fh:
+            data = json.load(fh)
+        return data.get("password", "")
+    except (OSError, ValueError):
+        return ""
+
+
+class Api:
+    """Minimal sync client for the OpenCode server HTTP API."""
+
+    def __init__(self):
+        self.base = _server_url()
+        self.password = _service_password()
+
+    def _auth(self):
+        token = base64.b64encode(f"opencode:{self.password}".encode()).decode()
+        return "Basic " + token
+
+    def request(self, method, path, body=None, timeout=30):
+        url = self.base + path
+        data = None
+        headers = {"Authorization": self._auth()}
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read()
+                return resp.status, (json.loads(raw) if raw else None)
+        except urllib.error.HTTPError as exc:
+            raw = exc.read()
+            try:
+                parsed = json.loads(raw) if raw else None
+            except ValueError:
+                parsed = raw.decode("utf-8", "replace")
+            return exc.code, parsed
+        except (urllib.error.URLError, OSError) as exc:
+            return 0, str(exc)
+
+    def get(self, path, timeout=30):
+        return self.request("GET", path, timeout=timeout)
+
+    def post(self, path, body=None, timeout=30):
+        return self.request("POST", path, body if body is not None else {}, timeout)
+
+    def stream(self):
+        """Yield decoded event dicts from the SSE endpoint. Blocks; run in a thread."""
+        url = self.base + "/api/event"
+        req = urllib.request.Request(
+            url, headers={"Authorization": self._auth(), "Accept": "text/event-stream"}
+        )
+        with urllib.request.urlopen(req, timeout=None) as resp:
+            for raw in resp:
+                line = raw.decode("utf-8", "replace").rstrip("\r\n")
+                if not line.startswith("data:"):
+                    continue
+                payload = line[5:].strip()
+                if not payload:
+                    continue
+                try:
+                    yield json.loads(payload)
+                except ValueError:
+                    continue
+
+
 def list_models():
     out = _capture(["opencode", "models"])
     models = [ln.strip() for ln in out.splitlines() if ln.strip()]
@@ -265,13 +354,19 @@ class Widget(Gtk.Window):
         self.thinking = bool(state.get("thinking", False))
         self.auto_approve = bool(state.get("auto", True))
         self.show_input = bool(state.get("show_input", True))
-        self.proc = None
         self._buffer = None
         self._started = False
         self._pending = ""
         self.last_reply = ""
         self._cur_reply = []
         self._rz = None
+        self.api = Api()
+        self._busy = False
+        self._sse_thread = None
+        self._prompt_box = None
+        self._streaming_msgid = None
+        self._usage = None
+        self._error_shown = False
 
         self.set_decorated(False)
         self.set_resizable(True)
@@ -305,6 +400,7 @@ class Widget(Gtk.Window):
         self._populate_models()
         self.update_status()
         self.entry_view.grab_focus()
+        self._start_sse()
 
     # --- UI ----------------------------------------------------------------
     def _build_ui(self):
@@ -429,6 +525,15 @@ class Widget(Gtk.Window):
         self.scroller.get_style_context().add_class("chat")
         self.scroller.add(self.view)
         panel.pack_start(self.scroller, True, True, 0)
+
+        # Interactive prompt area (permissions / forms)
+        self.prompt_area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.prompt_area.set_margin_start(10)
+        self.prompt_area.set_margin_end(10)
+        self.prompt_area.set_margin_top(4)
+        self.prompt_area.set_no_show_all(True)
+        self.prompt_area.hide()
+        panel.pack_end(self.prompt_area, False, False, 0)
 
         # Input row
         self.input_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -605,7 +710,7 @@ class Widget(Gtk.Window):
     def update_status(self):
         base = os.path.basename(self.cwd.rstrip("/")) or self.cwd
         model = self.model or "default"
-        prefix = "⏳ " if self.proc is not None else ""
+        prefix = "⏳ " if self._busy else ""
         self.status.set_text(f"{prefix}📁 {base} · {model} · {self.agent}")
         self.dir_btn.set_tooltip_text(self.cwd)
 
@@ -647,6 +752,9 @@ class Widget(Gtk.Window):
 
     def on_resume(self, _btn, sid):
         self._sessions_popover.hide()
+        self._terminate()
+        self._clear_prompts()
+        self._busy = False
         self.sid = sid
         rows = load_history(sid)
         self._buffer.set_text("")
@@ -824,13 +932,13 @@ class Widget(Gtk.Window):
         return True
 
     def on_key(self, _widget, event):
-        if event.keyval == Gdk.KEY_Escape and self.proc is not None:
+        if event.keyval == Gdk.KEY_Escape and self._busy:
             self._terminate()
             return True
         return False
 
     def on_view_key(self, _widget, event):
-        if event.keyval == Gdk.KEY_Escape and self.proc is not None:
+        if event.keyval == Gdk.KEY_Escape and self._busy:
             self._terminate()
             return True
         return False
@@ -874,7 +982,7 @@ class Widget(Gtk.Window):
 
     # --- send / stream -----------------------------------------------------
     def on_action(self, _btn):
-        if self.proc is not None:
+        if self._busy:
             self._terminate()
             return
         self.on_send(self.entry_view)
@@ -956,21 +1064,129 @@ class Widget(Gtk.Window):
             return True
         return False
 
-    def _build_cmd(self, text):
-        cmd = ["opencode", "run", "-s", self.sid]
-        if self.model:
-            cmd += ["-m", self.model]
+    # --- transport (server API) -------------------------------------------
+    @staticmethod
+    def _model_ref(ref):
+        if not ref:
+            return None
+        variant = "default"
+        if "#" in ref:
+            ref, variant = ref.split("#", 1)
+        if "/" not in ref:
+            return None
+        provider, mid = ref.split("/", 1)
+        body = {"id": mid, "providerID": provider}
+        if variant and variant != "default":
+            body["variant"] = variant
+        return body
+
+    def _ensure_session(self):
+        cwd = self.cwd if os.path.isdir(self.cwd) else os.path.expanduser("~")
+        body = {"id": self.sid, "location": {"directory": cwd}}
+        ref = self._model_ref(self.model)
+        if ref:
+            body["model"] = ref
         if self.agent:
-            cmd += ["--agent", self.agent]
-        if self.thinking:
-            cmd += ["--thinking"]
-        if self.auto_approve:
-            cmd += ["--auto"]
-        cmd.append(text)
-        return cmd
+            body["agent"] = self.agent
+        self.api.post("/api/session", body)
+
+    def _start_sse(self):
+        if self._sse_thread is not None and self._sse_thread.is_alive():
+            return
+        self._sse_thread = threading.Thread(target=self._sse_loop, daemon=True)
+        self._sse_thread.start()
+
+    def _sse_loop(self):
+        import time
+
+        while True:
+            try:
+                for event in self.api.stream():
+                    GLib.idle_add(self._on_event, event)
+            except Exception:
+                pass
+            time.sleep(2)
+
+    def _on_event(self, event):
+        etype = event.get("type", "")
+        data = event.get("data", {}) or {}
+        if etype == "permission.asked":
+            if self._event_sid(data) == self.sid:
+                self._show_permission(data)
+            return False
+        if etype == "form.created":
+            form = data.get("form", data)
+            if (form.get("sessionID") or self.sid) == self.sid:
+                self._show_form(form)
+            return False
+        if etype in ("permission.replied", "form.replied", "form.cancelled"):
+            self._clear_prompts()
+            return False
+        if data.get("sessionID") != self.sid:
+            return False
+        if etype == "session.text.delta":
+            delta = data.get("delta", "")
+            if delta:
+                self._cur_reply.append(delta)
+                self._insert(delta, "ai")
+                self._streaming_msgid = data.get("assistantMessageID")
+        elif etype == "session.text.started":
+            self._streaming_msgid = data.get("assistantMessageID")
+        elif etype == "session.text.ended":
+            self._insert("\n", "ai")
+        elif etype == "session.reasoning.delta" and self.thinking:
+            delta = data.get("delta", "")
+            if delta:
+                self._insert(delta, "meta")
+        elif etype == "session.usage.updated":
+            self._usage = data
+        elif etype in ("session.step.failed", "session.execution.failed"):
+            err = data.get("error") or {}
+            msg = err.get("message") if isinstance(err, dict) else None
+            if msg and not self._error_shown:
+                self._error_shown = True
+                self._insert(f"\n⚠ {msg}\n", "meta")
+            if etype == "session.execution.failed":
+                self._finish()
+        elif etype in ("session.execution.succeeded",):
+            self._finish()
+        return False
+
+    @staticmethod
+    def _event_sid(data):
+        if data.get("sessionID"):
+            return data["sessionID"]
+        for key in ("request", "form", "session"):
+            nested = data.get(key)
+            if isinstance(nested, dict) and nested.get("sessionID"):
+                return nested["sessionID"]
+        if isinstance(data.get("session"), dict):
+            return data["session"].get("id")
+        return None
+
+    def _finish(self):
+        if not self._busy:
+            return
+        self._busy = False
+        self._insert("\n", "ai")
+        self.last_reply = "".join(self._cur_reply).strip()
+        self.action_btn.set_label("Send")
+        self.entry_view.set_sensitive(True)
+        self.update_status()
+        self.entry_view.grab_focus()
+        u = self._usage
+        if u:
+            toks = u.get("tokens", {}) or {}
+            total_in = toks.get("input", 0) + (toks.get("cache", {}) or {}).get("read", 0)
+            total_out = toks.get("output", 0) + toks.get("reasoning", 0)
+            cost = u.get("cost", 0) or 0
+            self._insert(
+                f"\n[{self.model or 'default'} · ${cost:.4f} · in {total_in} out {total_out} tokens]\n",
+                "meta",
+            )
 
     def on_send(self, _widget):
-        if self.proc is not None:
+        if self._busy:
             return
         text = self.entry_buf.get_text(
             self.entry_buf.get_start_iter(), self.entry_buf.get_end_iter(), False
@@ -982,12 +1198,14 @@ class Widget(Gtk.Window):
             self._handle_slash(text)
             return
         self.entry_buf.set_text("")
-        self.entry_buf.set_text("")
         self.entry_view.set_sensitive(False)
         self.action_btn.set_label("Stop")
         self._started = False
         self._pending = ""
         self._cur_reply = []
+        self._usage = None
+        self._error_shown = False
+        self._busy = True
 
         if self._buffer.get_char_count() > 0:
             self._insert("\n")
@@ -996,118 +1214,171 @@ class Widget(Gtk.Window):
         self._insert("OpenCode\n", "ai")
         self.update_status()
 
-        cwd = self.cwd if os.path.isdir(self.cwd) else None
-        try:
-            self.proc = subprocess.Popen(
-                self._build_cmd(text),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                bufsize=0,
-                cwd=cwd,
-            )
-        except FileNotFoundError:
-            self._insert("[opencode not found on PATH]\n", "meta")
-            self._finish()
-            return
-        except OSError as exc:
-            self._insert(f"[failed to start: {exc}]\n", "meta")
-            self._finish()
-            return
+        self._start_sse()
+        threading.Thread(target=self._send_worker, args=(text,), daemon=True).start()
 
-        GLib.io_add_watch(self.proc.stdout, GLib.IO_IN | GLib.IO_HUP, self.on_output)
+    def _send_worker(self, text):
+        self._ensure_session()
+        ref = self._model_ref(self.model)
+        if ref:
+            self.api.post(f"/api/session/{self.sid}/model", {"model": ref})
+        if self.agent:
+            self.api.post(f"/api/session/{self.sid}/agent", {"agent": self.agent})
+        status, body = self.api.post(
+            f"/api/session/{self.sid}/prompt", {"text": text}
+        )
+        if status not in (200, 201):
+            GLib.idle_add(self._send_failed, status, body)
 
-    def on_output(self, source, condition):
-        try:
-            data = os.read(source.fileno(), 4096)
-        except OSError:
-            data = b""
-        if data:
-            self._pending += data.decode("utf-8", "replace")
-            self._flush_pending()
-            return True
+    def _send_failed(self, status, body):
+        self._insert(f"[send failed ({status}): {body}]\n", "meta")
         self._finish()
         return False
 
-    def _flush_pending(self):
-        text = ANSI_RE.sub("", self._pending)
-        if not self._started:
-            cleaned = text.lstrip("\r\n ")
-            if cleaned.startswith(">"):
-                nl = cleaned.find("\n")
-                if nl == -1:
-                    self._pending = cleaned
-                    return
-                text = cleaned[nl + 1:]
-                self._started = True
-            elif cleaned:
-                text = cleaned
-                self._started = True
-            else:
-                self._pending = cleaned
-                return
-        if text:
-            self._cur_reply.append(text)
-            self._insert(text, "ai")
-        self._pending = ""
-
-    def _finish(self):
-        if self.proc is not None:
-            try:
-                self.proc.stdout.close()
-            except OSError:
-                pass
-            try:
-                self.proc.wait(timeout=2)
-            except Exception:
-                pass
-            self.proc = None
-        self._insert("\n", "ai")
-        self.last_reply = "".join(self._cur_reply).strip()
+    def _terminate(self):
+        if not self._busy:
+            return
+        self._busy = False
+        threading.Thread(
+            target=lambda: self.api.post(f"/api/session/{self.sid}/interrupt"),
+            daemon=True,
+        ).start()
+        self._insert("⏹ stopped\n", "meta")
         self.action_btn.set_label("Send")
         self.entry_view.set_sensitive(True)
         self.update_status()
-        self.entry_view.grab_focus()
-        self._fetch_usage()
 
-    def _fetch_usage(self):
-        import threading
+    # --- interactive prompts ----------------------------------------------
+    def _clear_prompts(self):
+        for child in list(self.prompt_area.get_children()):
+            self.prompt_area.remove(child)
+        self.prompt_area.hide()
+        self.prompt_area.set_no_show_all(True)
 
-        def worker():
-            out = _capture(["opencode", "session", "export", self.sid])
-            try:
-                data = json.loads(out)
-            except (ValueError, TypeError):
-                return
-            info = data.get("info", {}) if isinstance(data, dict) else {}
-            cost = info.get("cost", 0)
-            toks = info.get("tokens", {}) or {}
-            total_in = toks.get("input", 0) + (toks.get("cache", {}) or {}).get("read", 0)
-            total_out = toks.get("output", 0) + toks.get("reasoning", 0)
-            model = info.get("model", {}).get("id") if isinstance(info.get("model"), dict) else self.model
-            line = f"\n[{model or 'default'} · ${cost:.4f} · in {total_in} out {total_out} tokens]\n"
-            GLib.idle_add(self._append_meta, line)
+    def _show_prompt_area(self):
+        self.prompt_area.set_no_show_all(False)
+        self.prompt_area.show_all()
 
-        threading.Thread(target=worker, daemon=True).start()
+    def _show_permission(self, data):
+        req = data.get("request", data)
+        rid = req.get("id")
+        if not rid:
+            return
+        action = req.get("action", "action")
+        resources = req.get("resources") or []
+        msg = req.get("message") or f"Allow {action}?"
+        self._clear_prompts()
 
-    def _append_meta(self, text):
-        self._insert(text, "meta")
-        return False
+        label = Gtk.Label()
+        detail = f"{msg}\n{', '.join(resources)}" if resources else msg
+        label.set_markup(f"<b>🔐 Permission</b>\n{GLib.markup_escape_text(detail)}")
+        label.set_xalign(0)
+        label.set_line_wrap(True)
+        self.prompt_area.pack_start(label, False, False, 0)
 
-    def _terminate(self):
-        if self.proc is not None:
-            try:
-                self.proc.terminate()
-            except OSError:
-                pass
-            self.proc = None
-            self._insert("⏹ stopped\n", "meta")
-            self.action_btn.set_label("Send")
-            self.entry_view.set_sensitive(True)
-            self.update_status()
+        btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        for text, decision in (("Allow once", "once"), ("Always", "always"), ("Reject", "reject")):
+            b = Gtk.Button(label=text)
+            b.get_style_context().add_class("btn")
+            b.connect("clicked", self.on_permission_reply, rid, decision)
+            btns.pack_start(b, False, False, 0)
+        self.prompt_area.pack_start(btns, False, False, 0)
+        self._show_prompt_area()
+
+    def on_permission_reply(self, _btn, rid, decision):
+        self._clear_prompts()
+        threading.Thread(
+            target=lambda: self.api.post(
+                f"/api/session/{self.sid}/permission/{rid}/reply",
+                {"decision": decision},
+            ),
+            daemon=True,
+        ).start()
+
+    def _show_form(self, form):
+        fid = form.get("id")
+        if not fid:
+            return
+        fields = form.get("fields", []) or []
+        self._clear_prompts()
+
+        title = form.get("title") or "Choose"
+        label = Gtk.Label()
+        label.set_markup(f"<b>❓ {GLib.markup_escape_text(title)}</b>")
+        label.set_xalign(0)
+        label.set_line_wrap(True)
+        self.prompt_area.pack_start(label, False, False, 0)
+
+        self._form_widgets = {}
+        for field in fields:
+            if field.get("hidden"):
+                continue
+            key = field.get("key")
+            ftype = field.get("type", "string")
+            ftitle = field.get("title") or key or ""
+            options = field.get("options") or []
+            if not key:
+                continue
+            flabel = Gtk.Label(label=ftitle)
+            flabel.set_xalign(0)
+            self.prompt_area.pack_start(flabel, False, False, 0)
+            if ftype == "multiselect" and options:
+                checks = []
+                for opt in options:
+                    cb = Gtk.CheckButton(label=opt.get("label", opt.get("value")))
+                    cb._value = opt.get("value")
+                    checks.append(cb)
+                    self.prompt_area.pack_start(cb, False, False, 0)
+                self._form_widgets[key] = ("multi", checks)
+            elif options:
+                combo = Gtk.ComboBoxText()
+                combo.get_style_context().add_class("combo")
+                for opt in options:
+                    combo.append(opt.get("value"), opt.get("label", opt.get("value")))
+                combo.set_active(0)
+                self.prompt_area.pack_start(combo, False, False, 0)
+                self._form_widgets[key] = ("combo", combo)
+            elif ftype == "boolean":
+                cb = Gtk.CheckButton(label="yes")
+                self.prompt_area.pack_start(cb, False, False, 0)
+                self._form_widgets[key] = ("bool", cb)
+            else:
+                entry = Gtk.Entry()
+                entry.get_style_context().add_class("entry")
+                self.prompt_area.pack_start(entry, False, False, 0)
+                self._form_widgets[key] = ("entry", entry)
+
+        submit = Gtk.Button(label="Submit")
+        submit.get_style_context().add_class("btn")
+        submit.connect("clicked", self.on_form_reply, fid)
+        self.prompt_area.pack_start(submit, False, False, 0)
+        self._show_prompt_area()
+
+    def on_form_reply(self, _btn, fid):
+        answer = {}
+        for key, (kind, widget) in getattr(self, "_form_widgets", {}).items():
+            if kind == "multi":
+                answer[key] = [w._value for w in widget if w.get_active()]
+            elif kind == "combo":
+                answer[key] = widget.get_active_id()
+            elif kind == "bool":
+                answer[key] = widget.get_active()
+            else:
+                answer[key] = widget.get_text()
+        self._clear_prompts()
+        threading.Thread(
+            target=lambda: self.api.post(
+                f"/api/session/{self.sid}/form/{fid}/reply", {"answer": answer}
+            ),
+            daemon=True,
+        ).start()
+
 
     # --- new chat ----------------------------------------------------------
     def on_new(self, *_):
         self._terminate()
+        self._clear_prompts()
+        self._busy = False
         self.sid = new_session_id()
         self._buffer.set_text("")
         self.last_reply = ""

@@ -3,13 +3,19 @@
 A small, frameless, always-on-top desktop widget for [OpenCode](https://opencode.ai).
 Native GTK3 chat panel — no browser, no embedded web view.
 
-It talks to OpenCode through the CLI (`opencode run -s <session>`) and streams
-replies token-by-token as they arrive.
+It talks to the OpenCode server API: prompts are sent over HTTP and replies
+stream in token-by-token through the SSE event feed. Interactive prompts —
+permission dialogs and model questions/forms — are rendered inline and answered
+right from the widget.
 
 ## Features
 
 - Frameless, always-on-top compact chat panel
 - Streaming replies, Stop button / `Esc` to interrupt
+- Inline interactive prompts:
+  - **Permission requests** → Allow once / Always / Reject
+  - **Model questions (forms)** → option lists, checkboxes, text fields; submit inline
+- Talks to the OpenCode server API (SSE), so prompts are answerable
 - Model picker restricted to **your favorite models** (read from
   `~/.local/state/opencode/model.json`)
 - Agent picker (build, plan, general, explore, …)
@@ -32,7 +38,9 @@ replies token-by-token as they arrive.
 ## Requirements
 
 - Python 3 with PyGObject (`python3-gi`) and GTK 3
-- OpenCode CLI on `PATH`
+- OpenCode CLI on `PATH` (also used to discover the running server URL)
+- A running OpenCode server (`opencode service start`); the widget reads its
+  URL and password from `~/.config/opencode/service.json`
 
 On Debian/Ubuntu:
 
