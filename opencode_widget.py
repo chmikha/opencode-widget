@@ -509,6 +509,7 @@ class Widget(Gtk.Window):
         self.thinking = bool(state.get("thinking", False))
         self.auto_approve = bool(state.get("auto", True))
         self.show_input = bool(state.get("show_input", True))
+        self.minimalist = bool(state.get("minimalist", False))
         self.keep_above = bool(state.get("keep_above", False))
         self.speak = bool(state.get("speak", False))
         self._buffer = None
@@ -565,6 +566,7 @@ class Widget(Gtk.Window):
 
         self._build_ui()
         self.input_row.set_visible(self.show_input)
+        self._apply_minimalist()
         self._populate_models()
         self.update_status()
         self.entry_view.grab_focus()
@@ -822,6 +824,11 @@ class Widget(Gtk.Window):
         self.input_check.set_active(self.show_input)
         self.input_check.connect("toggled", self.on_toggle_input_check)
         box.pack_start(self.input_check, False, False, 0)
+
+        self.minimal_check = Gtk.CheckButton(label="Minimalist mode")
+        self.minimal_check.set_active(self.minimalist)
+        self.minimal_check.connect("toggled", self.on_toggle_minimalist)
+        box.pack_start(self.minimal_check, False, False, 0)
 
         self.above_check = Gtk.CheckButton(label="Always on top")
         self.above_check.set_active(self.keep_above)
@@ -1357,6 +1364,18 @@ class Widget(Gtk.Window):
         self.input_row.set_visible(self.show_input)
         self._save()
 
+    def _apply_minimalist(self):
+        mini = self.minimalist
+        self.toolbar.set_visible(not mini)
+        self.status_box.set_visible(not mini)
+        for btn in (self.history_btn, self.settings_btn, self.dashboard_btn, self.new_btn, self.edit_btn):
+            btn.set_visible(not mini)
+
+    def on_toggle_minimalist(self, chk):
+        self.minimalist = chk.get_active()
+        self._apply_minimalist()
+        self._save()
+
     def on_toggle_keep_above(self, chk):
         self.keep_above = chk.get_active()
         self.set_keep_above(self.keep_above)
@@ -1555,6 +1574,7 @@ class Widget(Gtk.Window):
                 "thinking": self.thinking,
                 "auto": self.auto_approve,
                 "show_input": self.show_input,
+                "minimalist": self.minimalist,
                 "keep_above": self.keep_above,
                 "speak": self.speak,
             }
