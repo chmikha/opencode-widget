@@ -213,6 +213,14 @@ def _server_url():
         line = line.strip()
         if line.startswith("http://") or line.startswith("https://"):
             return line.rstrip("/")
+    # Server not running: start it
+    _capture(["opencode", "service", "start"])
+    time.sleep(2)
+    out = _capture(["opencode", "service", "status"])
+    for line in out.splitlines():
+        line = line.strip()
+        if line.startswith("http://") or line.startswith("https://"):
+            return line.rstrip("/")
     return DEFAULT_SERVER
 
 
