@@ -1544,6 +1544,9 @@ class Widget(Gtk.Window):
             if event.keyval in (Gdk.KEY_m,):
                 self.on_mic_clicked(None)
                 return True
+            if event.keyval in (Gdk.KEY_0,):
+                self.minimal_check.set_active(not self.minimalist)
+                return True
             if event.keyval in (Gdk.KEY_l,):
                 text = self._buffer.get_text(
                     self._buffer.get_start_iter(), self._buffer.get_end_iter(), False
@@ -1793,6 +1796,9 @@ class Widget(Gtk.Window):
     def on_input_key(self, _widget, event):
         if event.keyval == Gdk.KEY_m and (event.state & Gdk.ModifierType.CONTROL_MASK):
             self.on_mic_clicked(None)
+            return True
+        if event.keyval == Gdk.KEY_0 and (event.state & Gdk.ModifierType.CONTROL_MASK):
+            self.minimal_check.set_active(not self.minimalist)
             return True
         if event.keyval == Gdk.KEY_Return and not (event.state & Gdk.ModifierType.SHIFT_MASK):
             self.on_send(self.entry_view)
