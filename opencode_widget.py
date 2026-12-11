@@ -376,6 +376,8 @@ class Widget(Gtk.Window):
         self._usage = None
         self._error_shown = False
         self._cfg_timer = None
+        self._reply_mark = None
+        self._header_timer = None
 
         self.set_decorated(False)
         self.set_resizable(True)
@@ -413,6 +415,9 @@ class Widget(Gtk.Window):
         self.entry_view.grab_focus()
         self._start_sse()
         self.connect("configure-event", self.on_configure)
+        self.add_events(Gdk.EventMask.POINTER_MOTION_MASK)
+        self.connect("motion-notify-event", self._on_motion)
+        self.header.set_opacity(0.35)
 
     # --- UI ----------------------------------------------------------------
     def _build_ui(self):
@@ -423,8 +428,8 @@ class Widget(Gtk.Window):
         self.add(self.overlay)
 
         # Header (drag handle)
-        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        header.get_style_context().add_class("header")
+        self.header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.header.get_style_context().add_class("header")
 
         # Drag area: an EventBox (own GdkWindow) is required for
         # gtk_window_begin_move_drag to work on Wayland.
@@ -446,7 +451,7 @@ class Widget(Gtk.Window):
         self.drag_box.add(title_row)
         self.drag_box.connect("button-press-event", self.on_drag)
         self.drag_box.connect("realize", self._set_handle_cursor, "grab")
-        header.pack_start(self.drag_box, True, True, 0)
+        self.header.pack_start(self.drag_box, True, True, 0)
 
         self.history_btn = Gtk.MenuButton()
         self.history_btn.set_label("History")
@@ -455,33 +460,33 @@ class Widget(Gtk.Window):
         self._sessions_popover.set_position(Gtk.PositionType.BOTTOM)
         self.history_btn.set_popover(self._sessions_popover)
         self.history_btn.connect("clicked", self.on_history_clicked)
-        header.pack_end(self.history_btn, False, False, 0)
+        self.header.pack_end(self.history_btn, False, False, 0)
 
         self.settings_btn = Gtk.MenuButton()
         self.settings_btn.set_label("⚙")
         self.settings_btn.get_style_context().add_class("btn")
         self.settings_btn.set_popover(self._build_settings_popover())
-        header.pack_end(self.settings_btn, False, False, 0)
+        self.header.pack_end(self.settings_btn, False, False, 0)
 
         self.new_btn = Gtk.Button(label="+")
         self.new_btn.set_tooltip_text("New chat")
         self.new_btn.get_style_context().add_class("btn")
         self.new_btn.connect("clicked", self.on_new)
-        header.pack_end(self.new_btn, False, False, 0)
+        self.header.pack_end(self.new_btn, False, False, 0)
 
         self.edit_btn = Gtk.Button(label="✎")
         self.edit_btn.set_tooltip_text("Toggle input")
         self.edit_btn.get_style_context().add_class("btn")
         self.edit_btn.connect("clicked", self.on_toggle_input)
-        header.pack_end(self.edit_btn, False, False, 0)
+        self.header.pack_end(self.edit_btn, False, False, 0)
 
         close_btn = Gtk.Button(label="✕")
         close_btn.get_style_context().add_class("btn")
         close_btn.get_style_context().add_class("close")
         close_btn.connect("clicked", lambda *_: self.close())
-        header.pack_end(close_btn, False, False, 0)
+        self.header.pack_end(close_btn, False, False, 0)
 
-        panel.pack_start(header, False, False, 0)
+        panel.pack_start(self.header, False, False, 0)
 
         # Toolbar: model / agent / directory
         self.toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -530,6 +535,15 @@ class Widget(Gtk.Window):
         self._buffer.create_tag("you", foreground="#7dd3fc", weight=700)
         self._buffer.create_tag("ai", foreground="#e6e6e6")
         self._buffer.create_tag("meta", foreground="#8b8f98", style=2)
+        self._buffer.create_tag("bold", weight=700)
+        self._buffer.create_tag("italic", style=2)
+        self._buffer.create_tag("code", family="monospace", foreground="#fbbf24",
+                                background="#2a2d35")
+        self._buffer.create_tag("codeblock", family="monospace", foreground="#e6e6e6",
+                                background="#1e2128", left_margin=8, right_margin=8)
+        self._buffer.create_tag("h1", weight=700, size=16 * 1024, foreground="#9ecbff")
+        self._buffer.create_tag("h2", weight=700, size=14 * 1024, foreground="#9ecbff")
+        self._buffer.create_tag("h3", weight=700, size=12 * 1024, foreground="#9ecbff")
         self.view.connect("key-press-event", self.on_view_key)
 
         self.scroller = Gtk.ScrolledWindow()
@@ -965,6 +979,21 @@ class Widget(Gtk.Window):
         return True
 
     def on_key(self, _widget, event):
+        ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
+        if ctrl:
+            if event.keyval in (Gdk.KEY_n,):
+                self.on_new()
+                return True
+            if event.keyval in (Gdk.KEY_k,):
+                self._buffer.set_text("")
+                return True
+            if event.keyval in (Gdk.KEY_l,):
+                text = self._buffer.get_text(
+                    self._buffer.get_start_iter(), self._buffer.get_end_iter(), False
+                )
+                if text:
+                    Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(text, -1)
+                return True
         if event.keyval == Gdk.KEY_Escape and self._busy:
             self._terminate()
             return True
@@ -1014,6 +1043,24 @@ class Widget(Gtk.Window):
         self._save()
         return False
 
+    def _on_motion(self, *_):
+        try:
+            self.header.set_opacity(1.0)
+        except Exception:
+            pass
+        if self._header_timer is not None:
+            GLib.source_remove(self._header_timer)
+        self._header_timer = GLib.timeout_add(2500, self._fade_header)
+        return False
+
+    def _fade_header(self):
+        self._header_timer = None
+        try:
+            self.header.set_opacity(0.35)
+        except Exception:
+            pass
+        return False
+
     # --- transcript helpers ------------------------------------------------
     def _insert(self, text, tag=None):
         end = self._buffer.get_end_iter()
@@ -1026,6 +1073,85 @@ class Widget(Gtk.Window):
     def _scroll_end(self):
         self._buffer.place_cursor(self._buffer.get_end_iter())
         self.view.scroll_to_mark(self._buffer.get_insert(), 0.0, False, 0.0, 0.0)
+
+    def _render_markdown(self, buf, start_iter, text):
+        # Lightweight Markdown -> tagged text. Handles headings, fenced code
+        # blocks and inline **bold**, *italic*, `code`.
+        import re
+
+        def inline_segments(line):
+            # returns list of (text, [tag names])
+            parts = re.split(r"(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)", line)
+            segs = []
+            for p in parts:
+                if not p:
+                    continue
+                if p.startswith("`") and p.endswith("`") and len(p) > 1:
+                    segs.append((p[1:-1], ["code"]))
+                elif p.startswith("**") and p.endswith("**") and len(p) > 4:
+                    segs.append((p[2:-2], ["bold"]))
+                elif p.startswith("*") and p.endswith("*") and len(p) > 2:
+                    segs.append((p[1:-1], ["italic"]))
+                else:
+                    segs.append((p, []))
+            return segs
+
+        it = start_iter
+        lines = text.split("\n")
+        in_code = False
+        code_buf = []
+        for line in lines:
+            if line.strip().startswith("```"):
+                if in_code:
+                    # flush code block
+                    code_text = "\n".join(code_buf) + "\n"
+                    buf.insert_with_tags_by_name(it, code_text, "codeblock", "ai")
+                    it = buf.get_end_iter()
+                    code_buf = []
+                    in_code = False
+                else:
+                    in_code = True
+                continue
+            if in_code:
+                code_buf.append(line)
+                continue
+            if line.startswith("### "):
+                segs = inline_segments(line[4:])
+                for t, tags in segs:
+                    buf.insert_with_tags_by_name(it, t, "h3", "ai", *tags)
+                    it = buf.get_end_iter()
+                buf.insert(it, "\n")
+                it = buf.get_end_iter()
+            elif line.startswith("## "):
+                segs = inline_segments(line[3:])
+                for t, tags in segs:
+                    buf.insert_with_tags_by_name(it, t, "h2", "ai", *tags)
+                    it = buf.get_end_iter()
+                buf.insert(it, "\n")
+                it = buf.get_end_iter()
+            elif line.startswith("# "):
+                segs = inline_segments(line[2:])
+                for t, tags in segs:
+                    buf.insert_with_tags_by_name(it, t, "h1", "ai", *tags)
+                    it = buf.get_end_iter()
+                buf.insert(it, "\n")
+                it = buf.get_end_iter()
+            elif line.strip() == "":
+                buf.insert(it, "\n")
+                it = buf.get_end_iter()
+            else:
+                segs = inline_segments(line)
+                for t, tags in segs:
+                    buf.insert_with_tags_by_name(it, t, "ai", *tags)
+                    it = buf.get_end_iter()
+                buf.insert(it, "\n")
+                it = buf.get_end_iter()
+        # flush unterminated code block
+        if in_code and code_buf:
+            buf.insert_with_tags_by_name(it, "\n".join(code_buf) + "\n", "codeblock", "ai")
+            it = buf.get_end_iter()
+        # remove trailing extra newline added
+        # (keep one)
 
     # --- send / stream -----------------------------------------------------
     def on_input_key(self, _widget, event):
@@ -1209,8 +1335,15 @@ class Widget(Gtk.Window):
         if not self._busy:
             return
         self._busy = False
-        self._insert("\n", "ai")
         self.last_reply = "".join(self._cur_reply).strip()
+        if self._reply_mark is not None:
+            start = self._buffer.get_iter_at_mark(self._reply_mark)
+            end = self._buffer.get_end_iter()
+            self._buffer.delete(start, end)
+            self._render_markdown(self._buffer, start, self.last_reply)
+            self._buffer.delete_mark(self._reply_mark)
+            self._reply_mark = None
+        self._insert("\n", "ai")
         self.entry_view.set_sensitive(True)
         self.update_status()
         self.entry_view.grab_focus()
@@ -1251,6 +1384,7 @@ class Widget(Gtk.Window):
         self._insert("You\n", "you")
         self._insert(text + "\n\n", "ai")
         self._insert("OpenCode\n", "ai")
+        self._reply_mark = self._buffer.create_mark(None, self._buffer.get_end_iter(), True)
         self.update_status()
 
         self._start_sse()
