@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=OpenCode Widget
+GenericName=OpenCode Chat
+Comment=Floating OpenCode chat widget
+Exec=python3 /home/sakura/opencode_widget.py
+Icon=utilities-terminal
+Terminal=false
+Categories=Development;
+Keywords=opencode;ai;chat;assistant;widget;
+StartupNotify=false
+StartupWMClass=opencode_widget.py
