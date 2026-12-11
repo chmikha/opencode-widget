@@ -20,6 +20,13 @@ import urllib.request
 import uuid
 import fcntl
 
+# Native Wayland does not let a client set or read back its global window
+# position, so the widget cannot remember where it was placed. XWayland (X11)
+# does, so prefer the X11 backend when a display is available. Override with
+# OPENCODE_WIDGET_BACKEND=wayland to opt out.
+if os.environ.get("DISPLAY") and not os.environ.get("OPENCODE_WIDGET_BACKEND"):
+    os.environ["GDK_BACKEND"] = "x11"
+
 import gi
 
 gi.require_version("Gdk", "3.0")
@@ -367,6 +374,7 @@ class Widget(Gtk.Window):
         self._streaming_msgid = None
         self._usage = None
         self._error_shown = False
+        self._cfg_timer = None
 
         self.set_decorated(False)
         self.set_resizable(True)
@@ -387,7 +395,9 @@ class Widget(Gtk.Window):
         self.get_style_context().add_class("root")
 
         x, y = state.get("x"), state.get("y")
-        if isinstance(x, int) and isinstance(y, int):
+        # (0, 0) is what the old Wayland build wrote when it could not read the
+        # real position, so treat it as "unset" and fall back to the default.
+        if isinstance(x, int) and isinstance(y, int) and not (x == 0 and y == 0):
             self.move(x, y)
         else:
             display = Gdk.Display.get_default()
@@ -401,6 +411,7 @@ class Widget(Gtk.Window):
         self.update_status()
         self.entry_view.grab_focus()
         self._start_sse()
+        self.connect("configure-event", self.on_configure)
 
     # --- UI ----------------------------------------------------------------
     def _build_ui(self):
@@ -962,6 +973,19 @@ class Widget(Gtk.Window):
         self._terminate()
         self._save()
         Gtk.main_quit()
+
+    def on_configure(self, _widget, _event):
+        # Fires on every move/resize. Debounce so a drag doesn't write the
+        # state file on every event, then persist the settled position.
+        if self._cfg_timer is not None:
+            GLib.source_remove(self._cfg_timer)
+        self._cfg_timer = GLib.timeout_add(400, self._save_after_configure)
+        return False
+
+    def _save_after_configure(self):
+        self._cfg_timer = None
+        self._save()
+        return False
 
     # --- transcript helpers ------------------------------------------------
     def _insert(self, text, tag=None):

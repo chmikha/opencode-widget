@@ -33,6 +33,9 @@ right from the widget.
 - Usage meter after each reply: model · cost · input/output tokens
 - Drag to move (header grip `⠿` or status bar), resize from **all edges and corners**
 - Remembers size, position, model, agent, directory and toggles between runs
+  - On Wayland the widget runs through XWayland (`GDK_BACKEND=x11`) so it can
+    set and read its screen position; native Wayland forbids both. Opt out with
+    `OPENCODE_WIDGET_BACKEND=wayland` (position memory is then unavailable).
 - Single instance (a second launch exits)
 
 ## Requirements
