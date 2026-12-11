@@ -47,7 +47,7 @@ Type=Application
 Name=OpenCode Widget
 Comment=Floating OpenCode chat widget
 Exec=python3 {SCRIPT_PATH}
-Icon=utilities-terminal
+Icon=opencode-widget
 Terminal=false
 X-GNOME-Autostart-enabled=true
 X-GNOME-Autostart-Delay=5
@@ -361,6 +361,7 @@ class Widget(Gtk.Window):
         self.thinking = bool(state.get("thinking", False))
         self.auto_approve = bool(state.get("auto", True))
         self.show_input = bool(state.get("show_input", True))
+        self.keep_above = bool(state.get("keep_above", False))
         self._buffer = None
         self._started = False
         self._pending = ""
@@ -378,7 +379,7 @@ class Widget(Gtk.Window):
 
         self.set_decorated(False)
         self.set_resizable(True)
-        self.set_keep_above(True)
+        self.set_keep_above(self.keep_above)
         self.set_skip_taskbar_hint(True)
         self.set_skip_pager_hint(True)
         self.stick()
@@ -639,6 +640,11 @@ class Widget(Gtk.Window):
         self.input_check.connect("toggled", self.on_toggle_input_check)
         box.pack_start(self.input_check, False, False, 0)
 
+        self.above_check = Gtk.CheckButton(label="Always on top")
+        self.above_check.set_active(self.keep_above)
+        self.above_check.connect("toggled", self.on_toggle_keep_above)
+        box.pack_start(self.above_check, False, False, 0)
+
         self.autostart_check = Gtk.CheckButton(label="Launch at login")
         self.autostart_check.set_active(autostart_enabled())
         self.autostart_check.connect("toggled", self.on_toggle_autostart)
@@ -812,6 +818,11 @@ class Widget(Gtk.Window):
         self.input_row.set_visible(self.show_input)
         self._save()
 
+    def on_toggle_keep_above(self, chk):
+        self.keep_above = chk.get_active()
+        self.set_keep_above(self.keep_above)
+        self._save()
+
     def on_toggle_autostart(self, chk):
         set_autostart(chk.get_active())
 
@@ -981,6 +992,7 @@ class Widget(Gtk.Window):
                 "thinking": self.thinking,
                 "auto": self.auto_approve,
                 "show_input": self.show_input,
+                "keep_above": self.keep_above,
             }
         )
 
