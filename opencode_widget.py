@@ -13,12 +13,24 @@ import base64
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import threading
+import time
 import urllib.error
 import urllib.request
 import uuid
 import fcntl
+from datetime import datetime, timedelta
+from collections import defaultdict
+
+try:
+    import gi
+    gi.require_version("Notify", "0.7")
+    from gi.repository import Notify
+    NOTIFY_AVAILABLE = True
+except (ImportError, ValueError):
+    NOTIFY_AVAILABLE = False
 
 # Native Wayland does not let a client set or read back its global window
 # position, so the widget cannot remember where it was placed. XWayland (X11)
@@ -270,6 +282,141 @@ class Api:
                     continue
 
 
+# --- local data layer (observability) ---------------------------------------
+class Observability:
+    """Query local OpenCode SQLite for usage analytics."""
+
+    def __init__(self):
+        self.db_path = os.path.expanduser("~/.local/share/opencode/opencode.db")
+
+    def _connect(self):
+        try:
+            conn = sqlite3.connect(self.db_path, timeout=5)
+            conn.row_factory = sqlite3.Row
+            return conn
+        except sqlite3.Error:
+            return None
+
+    def get_recent_sessions(self, limit=50, days=30):
+        """Return recent sessions with cost/token/model info."""
+        conn = self._connect()
+        if not conn:
+            return []
+        cutoff = int((datetime.now() - timedelta(days=days)).timestamp() * 1000)
+        try:
+            rows = conn.execute("""
+                SELECT id, title, agent, model, cost, tokens_input, tokens_output,
+                       tokens_reasoning, tokens_cache_read, tokens_cache_write,
+                       time_created
+                FROM session_v2
+                WHERE time_created > ? AND (cost > 0 OR tokens_input > 0 OR tokens_output > 0)
+                ORDER BY time_created DESC
+                LIMIT ?
+            """, (cutoff, limit)).fetchall()
+            return [dict(r) for r in rows]
+        except sqlite3.Error:
+            return []
+        finally:
+            conn.close()
+
+    def get_model_switches(self, days=30):
+        """Return model switch events from session_message."""
+        conn = self._connect()
+        if not conn:
+            return []
+        cutoff = int((datetime.now() - timedelta(days=days)).timestamp() * 1000)
+        try:
+            rows = conn.execute("""
+                SELECT session_id, time_created, data
+                FROM session_message
+                WHERE type = 'model-switched' AND time_created > ?
+                ORDER BY time_created DESC
+            """, (cutoff,)).fetchall()
+            result = []
+            for r in rows:
+                try:
+                    d = json.loads(r["data"])
+                    result.append({
+                        "session_id": r["session_id"],
+                        "time": r["time_created"],
+                        "model": d.get("model", {}).get("id"),
+                        "provider": d.get("model", {}).get("providerID"),
+                        "variant": d.get("model", {}).get("variant"),
+                    })
+                except (json.JSONDecodeError, KeyError):
+                    continue
+            return result
+        finally:
+            conn.close()
+
+    def get_daily_usage(self, days=30):
+        """Aggregate cost/tokens by day."""
+        sessions = self.get_recent_sessions(limit=1000, days=days)
+        daily = defaultdict(lambda: {"cost": 0.0, "tokens_in": 0, "tokens_out": 0, "sessions": 0})
+        for s in sessions:
+            ts = s["time_created"] / 1000
+            day = datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
+            daily[day]["cost"] += s["cost"] or 0
+            daily[day]["tokens_in"] += s["tokens_input"] or 0
+            daily[day]["tokens_out"] += (s["tokens_output"] or 0) + (s["tokens_reasoning"] or 0)
+            daily[day]["sessions"] += 1
+        # Return sorted by day
+        return [{"day": k, **v} for k, v in sorted(daily.items())]
+
+    def get_agent_model_matrix(self, days=30):
+        """Return Agent × Model usage matrix."""
+        sessions = self.get_recent_sessions(limit=1000, days=days)
+        matrix = defaultdict(lambda: defaultdict(lambda: {"cost": 0.0, "tokens": 0, "sessions": 0}))
+        agents = set()
+        models = set()
+        for s in sessions:
+            agent = s["agent"] or "unknown"
+            model_raw = s["model"]
+            if model_raw:
+                try:
+                    m = json.loads(model_raw) if isinstance(model_raw, str) else model_raw
+                    model = m.get("id", "unknown")
+                except (json.JSONDecodeError, TypeError):
+                    model = str(model_raw)
+            else:
+                model = "unknown"
+            agents.add(agent)
+            models.add(model)
+            cost = s["cost"] or 0
+            tokens = (s["tokens_input"] or 0) + (s["tokens_output"] or 0)
+            matrix[agent][model]["cost"] += cost
+            matrix[agent][model]["tokens"] += tokens
+            matrix[agent][model]["sessions"] += 1
+        return {
+            "agents": sorted(agents),
+            "models": sorted(models),
+            "matrix": {a: dict(m) for a, m in matrix.items()},
+        }
+
+    def get_forecast(self, days=30, quota_limit=None):
+        """Simple burn-rate forecast: days until quota exhausted."""
+        daily = self.get_daily_usage(days)
+        if not daily:
+            return None
+        # Average daily cost over last 7 days
+        recent = daily[-7:] if len(daily) >= 7 else daily
+        avg_cost = sum(d["cost"] for d in recent) / len(recent)
+        total_cost = sum(d["cost"] for d in daily)
+        if avg_cost <= 0:
+            return {"avg_daily_cost": 0, "total_cost": total_cost, "days_to_limit": None}
+        if quota_limit and quota_limit > 0:
+            remaining = quota_limit - total_cost
+            days_to_limit = max(0, remaining / avg_cost) if remaining > 0 else 0
+        else:
+            days_to_limit = None
+        return {
+            "avg_daily_cost": avg_cost,
+            "total_cost": total_cost,
+            "days_to_limit": days_to_limit,
+            "quota_limit": quota_limit,
+        }
+
+
 def list_models():
     out = _capture(["opencode", "models"])
     models = [ln.strip() for ln in out.splitlines() if ln.strip()]
@@ -382,6 +529,7 @@ class Widget(Gtk.Window):
         self._speech_proc = None
         self._play_proc = None
         self._speech_file = None
+        self.obs = Observability()
 
         self.set_decorated(False)
         self.set_resizable(True)
@@ -471,6 +619,13 @@ class Widget(Gtk.Window):
         self.settings_btn.get_style_context().add_class("btn")
         self.settings_btn.set_popover(self._build_settings_popover())
         self.header.pack_end(self.settings_btn, False, False, 0)
+
+        self.dashboard_btn = Gtk.MenuButton()
+        self.dashboard_btn.set_label("📊")
+        self.dashboard_btn.set_tooltip_text("Dashboard")
+        self.dashboard_btn.get_style_context().add_class("btn")
+        self.dashboard_btn.set_popover(self._build_dashboard_popover())
+        self.header.pack_end(self.dashboard_btn, False, False, 0)
 
         self.new_btn = Gtk.Button(label="+")
         self.new_btn.set_tooltip_text("New chat")
@@ -693,6 +848,247 @@ class Widget(Gtk.Window):
         box.show_all()
         pop.add(box)
         return pop
+
+    def _build_dashboard_popover(self):
+        pop = Gtk.Popover()
+        pop.set_position(Gtk.PositionType.BOTTOM)
+        pop.set_size_request(520, -1)
+
+        notebook = Gtk.Notebook()
+        notebook.set_show_tabs(True)
+        notebook.set_show_border(False)
+
+        # Tab 1: Timeline / Heatmap
+        timeline_box = self._build_timeline_tab()
+        timeline_label = Gtk.Label(label="📈 Timeline")
+        notebook.append_page(timeline_box, timeline_label)
+
+        # Tab 2: Agent × Model Matrix
+        matrix_box = self._build_matrix_tab()
+        matrix_label = Gtk.Label(label="📊 Matrix")
+        notebook.append_page(matrix_box, matrix_label)
+
+        # Tab 3: Forecast
+        forecast_box = self._build_forecast_tab()
+        forecast_label = Gtk.Label(label="🔮 Forecast")
+        notebook.append_page(forecast_box, forecast_label)
+
+        pop.add(notebook)
+        pop.show_all()
+        return pop
+
+    def _build_timeline_tab(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.set_margin_start(10)
+        box.set_margin_end(10)
+        box.set_margin_top(10)
+        box.set_margin_bottom(10)
+
+        # Header with refresh
+        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        hdr.pack_start(Gtk.Label(label="Daily Usage (last 30 days)"), True, True, 0)
+        refresh = Gtk.Button(label="⟳")
+        refresh.get_style_context().add_class("btn")
+        refresh.set_size_request(28, 28)
+        refresh.connect("clicked", lambda *_: self._refresh_dashboard())
+        hdr.pack_end(refresh, False, False, 0)
+        box.pack_start(hdr, False, False, 0)
+
+        # Scrolled list
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.set_size_request(-1, 280)
+        self.timeline_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        scroller.add(self.timeline_list)
+        box.pack_start(scroller, True, True, 0)
+
+        return box
+
+    def _build_matrix_tab(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.set_margin_start(10)
+        box.set_margin_end(10)
+        box.set_margin_top(10)
+        box.set_margin_bottom(10)
+
+        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        hdr.pack_start(Gtk.Label(label="Agent × Model Usage"), True, True, 0)
+        refresh = Gtk.Button(label="⟳")
+        refresh.get_style_context().add_class("btn")
+        refresh.set_size_request(28, 28)
+        refresh.connect("clicked", lambda *_: self._refresh_dashboard())
+        hdr.pack_end(refresh, False, False, 0)
+        box.pack_start(hdr, False, False, 0)
+
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        scroller.set_size_request(-1, 280)
+        self.matrix_grid = Gtk.Grid()
+        self.matrix_grid.set_row_spacing(2)
+        self.matrix_grid.set_column_spacing(4)
+        scroller.add(self.matrix_grid)
+        box.pack_start(scroller, True, True, 0)
+
+        return box
+
+    def _build_forecast_tab(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_start(10)
+        box.set_margin_end(10)
+        box.set_margin_top(10)
+        box.set_margin_bottom(10)
+
+        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        hdr.pack_start(Gtk.Label(label="Usage Forecast"), True, True, 0)
+        refresh = Gtk.Button(label="⟳")
+        refresh.get_style_context().add_class("btn")
+        refresh.set_size_request(28, 28)
+        refresh.connect("clicked", lambda *_: self._refresh_dashboard())
+        hdr.pack_end(refresh, False, False, 0)
+        box.pack_start(hdr, False, False, 0)
+
+        # Quota input
+        quota_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        quota_row.pack_start(Gtk.Label(label="Quota limit ($):"), False, False, 0)
+        self.quota_entry = Gtk.Entry()
+        self.quota_entry.set_text("10.00")
+        self.quota_entry.set_size_request(80, -1)
+        quota_row.pack_start(self.quota_entry, False, False, 0)
+        quota_row.pack_start(Gtk.Label(label="(leave empty for no limit)"), False, False, 0)
+        box.pack_start(quota_row, False, False, 0)
+
+        # Results
+        self.forecast_labels = {}
+        for key, label in [
+            ("total_cost", "Total cost (30d):"),
+            ("avg_daily", "Avg daily cost:"),
+            ("days_left", "Days until limit:"),
+        ]:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            row.pack_start(Gtk.Label(label=label), False, False, 0)
+            self.forecast_labels[key] = Gtk.Label(label="—")
+            self.forecast_labels[key].get_style_context().add_class("meta")
+            row.pack_start(self.forecast_labels[key], False, False, 0)
+            box.pack_start(row, False, False, 0)
+
+        # Notification toggle
+        self.notify_check = Gtk.CheckButton(label="Desktop notifications on forecast warning")
+        self.notify_check.set_active(False)
+        box.pack_start(self.notify_check, False, False, 0)
+
+        return box
+
+    def _refresh_dashboard(self):
+        threading.Thread(target=self._load_dashboard_data, daemon=True).start()
+
+    def _load_dashboard_data(self):
+        obs = Observability()
+        # Timeline
+        daily = obs.get_daily_usage(30)
+        GLib.idle_add(self._render_timeline, daily)
+        # Matrix
+        matrix = obs.get_agent_model_matrix(30)
+        GLib.idle_add(self._render_matrix, matrix)
+        # Forecast
+        try:
+            quota = float(self.quota_entry.get_text().strip()) if self.quota_entry.get_text().strip() else None
+        except ValueError:
+            quota = None
+        forecast = obs.get_forecast(30, quota)
+        GLib.idle_add(self._render_forecast, forecast)
+
+    def _render_timeline(self, daily):
+        # Clear
+        for child in list(self.timeline_list.get_children()):
+            self.timeline_list.remove(child)
+        if not daily:
+            self.timeline_list.pack_start(Gtk.Label(label="No usage data"), False, False, 0)
+            self.timeline_list.show_all()
+            return
+        max_cost = max(d["cost"] for d in daily) if daily else 1
+        for d in daily:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            # Day label
+            day_label = Gtk.Label(label=d["day"])
+            day_label.set_size_request(90, -1)
+            day_label.set_halign(Gtk.Align.START)
+            row.pack_start(day_label, False, False, 0)
+            # Cost bar
+            bar = Gtk.ProgressBar()
+            bar.set_fraction(min(1.0, d["cost"] / max_cost))
+            bar.set_show_text(True)
+            bar.set_text(f'${d["cost"]:.4f}  ({d["sessions"]} sessions, {d["tokens_in"] + d["tokens_out"]} tokens)')
+            row.pack_start(bar, True, True, 0)
+            self.timeline_list.pack_start(row, False, False, 0)
+        self.timeline_list.show_all()
+
+    def _render_matrix(self, matrix):
+        for child in list(self.matrix_grid.get_children()):
+            self.matrix_grid.remove(child)
+        agents = matrix.get("agents", [])
+        models = matrix.get("models", [])
+        if not agents or not models:
+            self.matrix_grid.attach(Gtk.Label(label="No data"), 0, 0, 1, 1)
+            self.matrix_grid.show_all()
+            return
+        # Header row
+        self.matrix_grid.attach(Gtk.Label(label="Agent \\ Model"), 0, 0, 1, 1)
+        for ci, model in enumerate(models):
+            lbl = Gtk.Label(label=model[:20])
+            lbl.set_halign(Gtk.Align.START)
+            self.matrix_grid.attach(lbl, ci + 1, 0, 1, 1)
+        # Data rows
+        for ri, agent in enumerate(agents):
+            lbl = Gtk.Label(label=agent)
+            lbl.set_halign(Gtk.Align.START)
+            lbl.get_style_context().add_class("meta")
+            self.matrix_grid.attach(lbl, 0, ri + 1, 1, 1)
+            for ci, model in enumerate(models):
+                cell = matrix.get("matrix", {}).get(agent, {}).get(model, {})
+                cost = cell.get("cost", 0)
+                sessions = cell.get("sessions", 0)
+                if cost > 0 or sessions > 0:
+                    txt = f'${cost:.4f} ({sessions})'
+                else:
+                    txt = "—"
+                lbl = Gtk.Label(label=txt)
+                lbl.set_halign(Gtk.Align.START)
+                if cost > 0:
+                    lbl.get_style_context().add_class("meta")
+                self.matrix_grid.attach(lbl, ci + 1, ri + 1, 1, 1)
+        self.matrix_grid.show_all()
+
+    def _render_forecast(self, forecast):
+        if not forecast:
+            for k in self.forecast_labels:
+                self.forecast_labels[k].set_text("—")
+            return
+        self.forecast_labels["total_cost"].set_text(f'${forecast["total_cost"]:.4f}')
+        self.forecast_labels["avg_daily"].set_text(f'${forecast["avg_daily_cost"]:.4f}/day')
+        if forecast["days_to_limit"] is not None:
+            days = forecast["days_to_limit"]
+            self.forecast_labels["days_left"].set_text(f'{days:.1f} days')
+            if days < 3 and NOTIFY_AVAILABLE and self.notify_check.get_active():
+                self._notify_forecast_warning(days, forecast["avg_daily_cost"])
+        else:
+            self.forecast_labels["days_left"].set_text("No limit set")
+
+    def _notify_forecast_warning(self, days, avg_cost):
+        if not NOTIFY_AVAILABLE:
+            return
+        try:
+            if not hasattr(self, "_notify_init"):
+                Notify.init("OpenCode Widget")
+                self._notify_init = True
+            n = Notify.Notification.new(
+                "OpenCode Forecast Warning",
+                f"~{days:.1f} days until quota limit at ${avg_cost:.4f}/day",
+                "dialog-warning"
+            )
+            n.set_urgency(Notify.Urgency.NORMAL)
+            n.show()
+        except Exception:
+            pass
 
     # --- model / agent / dir ----------------------------------------------
     def _populate_models(self):
