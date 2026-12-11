@@ -362,6 +362,7 @@ class Widget(Gtk.Window):
         self.auto_approve = bool(state.get("auto", True))
         self.show_input = bool(state.get("show_input", True))
         self.keep_above = bool(state.get("keep_above", False))
+        self.speak = bool(state.get("speak", False))
         self._buffer = None
         self._started = False
         self._pending = ""
@@ -378,6 +379,7 @@ class Widget(Gtk.Window):
         self._cfg_timer = None
         self._reply_mark = None
         self._header_timer = None
+        self._speech_proc = None
 
         self.set_decorated(False)
         self.set_resizable(True)
@@ -659,6 +661,11 @@ class Widget(Gtk.Window):
         self.above_check.connect("toggled", self.on_toggle_keep_above)
         box.pack_start(self.above_check, False, False, 0)
 
+        self.speak_check = Gtk.CheckButton(label="Speak replies")
+        self.speak_check.set_active(self.speak)
+        self.speak_check.connect("toggled", self.on_toggle_speak)
+        box.pack_start(self.speak_check, False, False, 0)
+
         self.autostart_check = Gtk.CheckButton(label="Launch at login")
         self.autostart_check.set_active(autostart_enabled())
         self.autostart_check.connect("toggled", self.on_toggle_autostart)
@@ -835,6 +842,12 @@ class Widget(Gtk.Window):
     def on_toggle_keep_above(self, chk):
         self.keep_above = chk.get_active()
         self.set_keep_above(self.keep_above)
+        self._save()
+
+    def on_toggle_speak(self, chk):
+        self.speak = chk.get_active()
+        if not self.speak:
+            self._stop_speech()
         self._save()
 
     def on_toggle_autostart(self, chk):
@@ -1022,13 +1035,43 @@ class Widget(Gtk.Window):
                 "auto": self.auto_approve,
                 "show_input": self.show_input,
                 "keep_above": self.keep_above,
+                "speak": self.speak,
             }
         )
 
     def on_destroy(self, *_):
         self._terminate()
+        self._stop_speech()
         self._save()
         Gtk.main_quit()
+
+    def _stop_speech(self):
+        p = self._speech_proc
+        self._speech_proc = None
+        if p is not None:
+            try:
+                p.terminate()
+            except OSError:
+                pass
+
+    def _speak(self, text):
+        if not self.speak or not text:
+            return
+        self._stop_speech()
+        import subprocess
+        try:
+            p = subprocess.Popen(
+                ["spd-say", "-r", "10", "-p", "0"],
+                stdin=subprocess.PIPE,
+            )
+        except FileNotFoundError:
+            return
+        self._speech_proc = p
+        try:
+            p.stdin.write(text.encode("utf-8"))
+            p.stdin.close()
+        except (OSError, ValueError):
+            pass
 
     def on_configure(self, _widget, _event):
         # Fires on every move/resize. Debounce so a drag doesn't write the
@@ -1336,6 +1379,8 @@ class Widget(Gtk.Window):
             return
         self._busy = False
         self.last_reply = "".join(self._cur_reply).strip()
+        if self.speak:
+            self._speak(self.last_reply)
         if self._reply_mark is not None:
             start = self._buffer.get_iter_at_mark(self._reply_mark)
             end = self._buffer.get_end_iter()
@@ -1361,6 +1406,7 @@ class Widget(Gtk.Window):
     def on_send(self, _widget):
         if self._busy:
             return
+        self._stop_speech()
         text = self.entry_buf.get_text(
             self.entry_buf.get_start_iter(), self.entry_buf.get_end_iter(), False
         ).strip()
@@ -1412,6 +1458,7 @@ class Widget(Gtk.Window):
         if not self._busy:
             return
         self._busy = False
+        self._stop_speech()
         threading.Thread(
             target=lambda: self.api.post(f"/api/session/{self.sid}/interrupt"),
             daemon=True,

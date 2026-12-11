@@ -24,6 +24,7 @@ right from the widget.
 - Settings popover:
   - Show thinking
   - Auto-approve tools (`--auto`)
+  - Speak replies (text-to-speech via speech-dispatcher)
   - Show/hide the input area (read-only monitor mode)
   - Copy last reply / copy transcript
   - Launch at login (autostart toggle)
