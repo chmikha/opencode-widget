@@ -568,8 +568,7 @@ class Widget(Gtk.Window):
         self._start_sse()
         self.connect("configure-event", self.on_configure)
         self.add_events(Gdk.EventMask.POINTER_MOTION_MASK)
-        self.connect("motion-notify-event", self._on_motion)
-        self.header.set_opacity(0.35)
+        self.header.set_opacity(1.0)
 
     # --- UI ----------------------------------------------------------------
     def _build_ui(self):
@@ -654,22 +653,23 @@ class Widget(Gtk.Window):
         toolbar.set_margin_end(10)
         toolbar.set_margin_bottom(6)
 
-        self.model_combo = Gtk.ComboBoxText()
+        self.model_combo = Gtk.MenuButton(label="Model")
         self.model_combo.get_style_context().add_class("combo")
         self.model_combo.set_tooltip_text("Model")
-        self.model_combo.connect("changed", self.on_model_changed)
+        self._model_popover = Gtk.Popover()
+        self._model_popover.set_position(Gtk.PositionType.BOTTOM)
+        self.model_combo.set_popover(self._model_popover)
+        self.model_combo.connect("clicked", self.on_model_menu_clicked)
         toolbar.pack_start(self.model_combo, True, True, 0)
 
-        self.agent_combo = Gtk.ComboBoxText()
+        self.agent_combo = Gtk.MenuButton(label="Agent")
         self.agent_combo.get_style_context().add_class("combo")
         self.agent_combo.set_tooltip_text("Agent")
-        for a in AGENTS:
-            self.agent_combo.append(a, a)
-        if self.agent not in AGENTS:
-            AGENTS.append(self.agent)
-            self.agent_combo.append(self.agent, self.agent)
-        self.agent_combo.set_active_id(self.agent)
-        self.agent_combo.connect("changed", self.on_agent_changed)
+        self._agent_popover = Gtk.Popover()
+        self._agent_popover.set_position(Gtk.PositionType.BOTTOM)
+        self.agent_combo.set_popover(self._agent_popover)
+        self.agent_combo.connect("clicked", self.on_agent_menu_clicked)
+        self.agent_combo.set_label(self.agent)
         toolbar.pack_start(self.agent_combo, False, False, 0)
 
         self.dir_btn = Gtk.Button(label="📁")
@@ -788,7 +788,7 @@ class Widget(Gtk.Window):
 
         self.connect("destroy", self.on_destroy)
         self.connect("key-press-event", self.on_key)
-        self.connect("focus-in-event", self._refresh_models)
+        # (disabled: refreshing models on focus-in destroyed open dropdowns)
 
     def _build_settings_popover(self):
         pop = Gtk.Popover()
@@ -1095,18 +1095,11 @@ class Widget(Gtk.Window):
         models = list_favorite_models()
         if not models:
             models = list_models()  # fall back to everything if no favorites
+        active = self.model or ""
+        if active and active not in models:
+            models = list(models) + [active]
         self._model_options = models
-        active = self.model_combo.get_active_id() or self.model or ""
-        self.model_combo.remove_all()
-        self.model_combo.append("", "default")
-        for m in models:
-            self.model_combo.append(m, _short_model(m))
-        if active:
-            if not self.model_combo.set_active_id(active):
-                self.model_combo.append(active, _short_model(active))
-                self.model_combo.set_active_id(active)
-        else:
-            self.model_combo.set_active_id("")
+        self.model_combo.set_label(_short_model(active) if active else "default")
 
     def _refresh_models(self, *_):
         favs = list_favorite_models()
@@ -1116,15 +1109,65 @@ class Widget(Gtk.Window):
             self._populate_models()
         return False
 
-    def on_model_changed(self, combo):
-        self.model = combo.get_active_id() or ""
+    def on_model_changed(self, _btn, selected=None):
+        self.model = selected if selected is not None else (self.model or "")
+        self.model_combo.set_label(_short_model(self.model) if self.model else "default")
         self._save()
         self.update_status()
 
-    def on_agent_changed(self, combo):
-        self.agent = combo.get_active_id() or "build"
+    def on_agent_changed(self, _btn, selected=None):
+        self.agent = selected if selected is not None else (self.agent or "build")
+        self.agent_combo.set_label(self.agent)
         self._save()
         self.update_status()
+
+    def on_model_menu_clicked(self, _btn):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        box.set_margin_start(6)
+        box.set_margin_end(6)
+        box.set_margin_top(6)
+        box.set_margin_bottom(6)
+        options = [""] + list(getattr(self, "_model_options", []) or [])
+        for m in options:
+            label = "default" if m == "" else _short_model(m)
+            b = Gtk.Button(label=label)
+            b.get_style_context().add_class("sess-btn")
+            b.connect("clicked", self.on_model_changed, m)
+            box.pack_start(b, False, False, 0)
+        box.show_all()
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_size_request(260, 280)
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.add(box)
+        scroller.show_all()
+        old = self._model_popover.get_child()
+        if old is not None:
+            self._model_popover.remove(old)
+        self._model_popover.add(scroller)
+
+    def on_agent_menu_clicked(self, _btn):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        box.set_margin_start(6)
+        box.set_margin_end(6)
+        box.set_margin_top(6)
+        box.set_margin_bottom(6)
+        if self.agent not in AGENTS:
+            AGENTS.append(self.agent)
+        for a in AGENTS:
+            b = Gtk.Button(label=a)
+            b.get_style_context().add_class("sess-btn")
+            b.connect("clicked", self.on_agent_changed, a)
+            box.pack_start(b, False, False, 0)
+        box.show_all()
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_size_request(160, 280)
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.add(box)
+        scroller.show_all()
+        old = self._agent_popover.get_child()
+        if old is not None:
+            self._agent_popover.remove(old)
+        self._agent_popover.add(scroller)
 
     def on_pick_dir(self, _btn):
         dialog = Gtk.FileChooserDialog(
@@ -1673,9 +1716,9 @@ class Widget(Gtk.Window):
         if cmd == "/model":
             if arg:
                 self.model = arg
-                if arg not in list_favorite_models():
-                    self.model_combo.append(arg, _short_model(arg))
-                self.model_combo.set_active_id(arg)
+                if arg not in getattr(self, "_model_options", []):
+                    self._model_options = list(getattr(self, "_model_options", [])) + [arg]
+                self.model_combo.set_label(_short_model(arg))
                 self._save()
                 self.update_status()
                 self._insert(f"Model set to {arg}\n", "meta")
@@ -1686,9 +1729,8 @@ class Widget(Gtk.Window):
             if arg:
                 if arg not in AGENTS:
                     AGENTS.append(arg)
-                    self.agent_combo.append(arg, arg)
                 self.agent = arg
-                self.agent_combo.set_active_id(arg)
+                self.agent_combo.set_label(arg)
                 self._save()
                 self.update_status()
                 self._insert(f"Agent set to {arg}\n", "meta")
