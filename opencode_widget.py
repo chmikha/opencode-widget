@@ -571,7 +571,7 @@ class Widget(Gtk.Window):
             display = Gdk.Display.get_default()
             monitor = display.get_primary_monitor() or display.get_monitor(0)
             geom = monitor.get_geometry()
-            self.move(geom.width - max(w, DEFAULT_W) - 40, 80)
+            self.move(geom.width - max(w, DEFAULT_W) - 20, 20)
 
         self._build_ui()
         self.input_row.set_visible(self.show_input)
