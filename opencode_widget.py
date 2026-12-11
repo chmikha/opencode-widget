@@ -380,6 +380,8 @@ class Widget(Gtk.Window):
         self._reply_mark = None
         self._header_timer = None
         self._speech_proc = None
+        self._play_proc = None
+        self._speech_file = None
 
         self.set_decorated(False)
         self.set_resizable(True)
@@ -1046,11 +1048,19 @@ class Widget(Gtk.Window):
         Gtk.main_quit()
 
     def _stop_speech(self):
-        p = self._speech_proc
-        self._speech_proc = None
-        if p is not None:
+        for attr in ("_speech_proc", "_play_proc"):
+            p = getattr(self, attr, None)
+            setattr(self, attr, None)
+            if p is not None:
+                try:
+                    p.terminate()
+                except OSError:
+                    pass
+        path = getattr(self, "_speech_file", None)
+        self._speech_file = None
+        if path:
             try:
-                p.terminate()
+                os.remove(path)
             except OSError:
                 pass
 
@@ -1059,19 +1069,59 @@ class Widget(Gtk.Window):
             return
         self._stop_speech()
         import subprocess
+        import tempfile
+        import os
+        fd, path = tempfile.mkstemp(suffix=".mp3", prefix="edge_tts_")
+        os.close(fd)
+        self._speech_file = path
+        gen = None
         try:
-            p = subprocess.Popen(
-                ["spd-say", "-e", "-r", "10", "-p", "0"],
-                stdin=subprocess.PIPE,
+            gen = subprocess.Popen(
+                ["edge-tts", "-t", text, "--write-media", path, "--no-progress"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
         except FileNotFoundError:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            self._speech_file = None
             return
-        self._speech_proc = p
-        try:
-            p.stdin.write(text.encode("utf-8"))
-            p.stdin.close()
-        except (OSError, ValueError):
-            pass
+        self._speech_proc = gen
+
+        def play_when_ready():
+            try:
+                gen.wait()
+            except Exception:
+                return
+            if self._speech_proc is not gen:
+                # stopped in the meantime
+                return
+            if gen.returncode != 0:
+                return
+            try:
+                player = subprocess.Popen(
+                    ["gst-play-1.0", "-q", path],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+            except FileNotFoundError:
+                return
+            self._play_proc = player
+            try:
+                player.wait()
+            except Exception:
+                pass
+            # cleanup after playback
+            if self._play_proc is player:
+                self._play_proc = None
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            if self._speech_file == path:
+                self._speech_file = None
+
+        threading.Thread(target=play_when_ready, daemon=True).start()
 
     def on_configure(self, _widget, _event):
         # Fires on every move/resize. Debounce so a drag doesn't write the
