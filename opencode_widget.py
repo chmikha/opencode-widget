@@ -856,20 +856,20 @@ class Widget(Gtk.Window):
             Gtk.Align.FILL, Gtk.Align.START, -1, 7, False, False, "ns-resize",
             begin=True, edge=Gdk.WindowEdge.NORTH,
         )
-        # Bottom edge (manual)
+        # Bottom edge (compositor resize)
         self._make_resize_handle(
             Gtk.Align.FILL, Gtk.Align.END, -1, 7, False, True, "ns-resize",
-            manual=True,
+            begin=True, edge=Gdk.WindowEdge.SOUTH,
         )
         # Left edge (compositor resize)
         self._make_resize_handle(
             Gtk.Align.START, Gtk.Align.FILL, 7, -1, False, False, "ew-resize",
             begin=True, edge=Gdk.WindowEdge.WEST,
         )
-        # Right edge (manual)
+        # Right edge (compositor resize)
         self._make_resize_handle(
             Gtk.Align.END, Gtk.Align.FILL, 7, -1, True, False, "ew-resize",
-            manual=True,
+            begin=True, edge=Gdk.WindowEdge.EAST,
         )
         # Top-left corner
         self._make_resize_handle(
@@ -886,10 +886,10 @@ class Widget(Gtk.Window):
             Gtk.Align.START, Gtk.Align.END, 16, 16, False, False, "nesw-resize",
             begin=True, edge=Gdk.WindowEdge.SOUTH_WEST,
         )
-        # Bottom-right corner (manual, visible grip)
+        # Bottom-right corner (compositor resize, visible grip)
         corner = self._make_resize_handle(
             Gtk.Align.END, Gtk.Align.END, 22, 22, True, True, "nwse-resize",
-            manual=True,
+            begin=True, edge=Gdk.WindowEdge.SOUTH_EAST,
         )
         corner.set_tooltip_text("Drag to resize")
         grip = Gtk.Label(label="◢")
