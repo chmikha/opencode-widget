@@ -586,6 +586,10 @@ class Widget(Gtk.Window):
         foot.set_margin_start(12)
         foot.set_margin_end(6)
         foot.set_margin_bottom(6)
+        self.spinner = Gtk.Spinner()
+        self.spinner.set_no_show_all(True)
+        self.spinner.set_valign(Gtk.Align.CENTER)
+        foot.pack_start(self.spinner, False, False, 0)
         self.status = Gtk.Label(label="")
         self.status.get_style_context().add_class("status")
         self.status.set_halign(Gtk.Align.START)
@@ -717,9 +721,20 @@ class Widget(Gtk.Window):
     def update_status(self):
         base = os.path.basename(self.cwd.rstrip("/")) or self.cwd
         model = self.model or "default"
-        prefix = "⏳ " if self._busy else ""
-        self.status.set_text(f"{prefix}📁 {base} · {model} · {self.agent}")
+        if self._busy:
+            self.status.set_text(f"Working… · 📁 {base} · {model} · {self.agent}")
+        else:
+            self.status.set_text(f"📁 {base} · {model} · {self.agent}")
         self.dir_btn.set_tooltip_text(self.cwd)
+        self._set_busy_indicator(self._busy)
+
+    def _set_busy_indicator(self, on):
+        if on:
+            self.spinner.show()
+            self.spinner.start()
+        else:
+            self.spinner.stop()
+            self.spinner.hide()
 
     # --- history -----------------------------------------------------------
     def on_history_clicked(self, _btn):
