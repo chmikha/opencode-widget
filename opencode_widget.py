@@ -106,6 +106,7 @@ CSS = b"""
     border-radius: 10px;
     padding: 7px 9px;
 }
+.entry text { background-color: transparent; color: #ffffff; }
 .entry-placeholder {
     color: rgba(255, 255, 255, 0.35);
     font-size: 12px;
