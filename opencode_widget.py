@@ -767,6 +767,16 @@ class Widget(Gtk.Window):
         self.placeholder_label.get_style_context().add_class("entry-placeholder")
         self.entry_overlay.add_overlay(self.placeholder_label)
         self._update_placeholder()
+        self.drag_grip_mini = Gtk.Label(label="⠿")
+        self.drag_grip_mini.get_style_context().add_class("drag-grip")
+        eb = Gtk.EventBox()
+        eb.set_visible_window(False)
+        eb.add(self.drag_grip_mini)
+        eb.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        eb.connect("button-press-event", self.on_drag)
+        self._drag_eb = eb
+        row.pack_start(eb, False, False, 0)
+
         self.mic_btn = Gtk.Button(label="🎤")
         self.mic_btn.set_tooltip_text("Voice input (Ctrl+M)")
         self.mic_btn.get_style_context().add_class("btn")
@@ -1384,6 +1394,8 @@ class Widget(Gtk.Window):
         if mini:
             self.set_size_request(260, 46)
             self.resize(260, 46)
+        if hasattr(self, "_drag_eb"):
+            self._drag_eb.set_visible(mini)
 
     def on_toggle_minimalist(self, chk):
         self.minimalist = chk.get_active()
