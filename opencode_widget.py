@@ -176,6 +176,80 @@ def _save_state(state):
         pass
 
 
+def _strip_jsonc(text):
+    out = []
+    i = 0
+    n = len(text)
+    in_str = False
+    esc = False
+    while i < n:
+        c = text[i]
+        if in_str:
+            out.append(c)
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+            i += 1
+            continue
+        if c == '"':
+            in_str = True
+            out.append(c)
+            i += 1
+            continue
+        if c == "/" and i + 1 < n and text[i + 1] == "/":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        out.append(c)
+        i += 1
+    s = "".join(out)
+    s = re.sub(r",(\s*[}\]])", r"\1", s)
+    return s
+
+
+def _load_jsonc(path):
+    try:
+        with open(path) as fh:
+            raw = fh.read()
+    except OSError:
+        return None
+    try:
+        return json.loads(raw)
+    except ValueError:
+        try:
+            return json.loads(_strip_jsonc(raw))
+        except ValueError:
+            return None
+
+
+def _collect_mcp():
+    """Return {name: (enabled, path, container_kind)} across config files."""
+    result = {}
+    for path in (
+        os.path.expanduser("~/.config/opencode/opencode.json"),
+        os.path.expanduser("~/.config/opencode/opencode.jsonc"),
+    ):
+        data = _load_jsonc(path)
+        if not isinstance(data, dict):
+            continue
+        mcp = data.get("mcp")
+        if not isinstance(mcp, dict):
+            continue
+        if isinstance(mcp.get("servers"), dict):
+            container, kind = mcp["servers"], "servers"
+        else:
+            container, kind = mcp, "flat"
+        for name, cfg in container.items():
+            if not isinstance(cfg, dict):
+                continue
+            enabled = cfg.get("enabled", not cfg.get("disabled", False))
+            result[name] = (bool(enabled), path, kind)
+    return result
+
+
 def new_session_id():
     return "ses_" + uuid.uuid4().hex[:26]
 
@@ -865,17 +939,12 @@ class Widget(Gtk.Window):
 
         box.pack_start(Gtk.Label(label="MCP servers:"), False, False, 0)
         self._mcp_server_checks = {}
-        try:
-            with open(os.path.expanduser("~/.config/opencode/opencode.json")) as fh:
-                data = json.load(fh)
-            for name, cfg in (data.get("mcp") or {}).items():
-                cb = Gtk.CheckButton(label=name)
-                cb.set_active(bool(cfg.get("enabled", True)))
-                cb.connect("toggled", self._on_mcp_server_toggled, name)
-                box.pack_start(cb, False, False, 0)
-                self._mcp_server_checks[name] = cb
-        except (OSError, ValueError):
-            pass
+        for name, (enabled, _path, _kind) in sorted(_collect_mcp().items()):
+            cb = Gtk.CheckButton(label=name)
+            cb.set_active(enabled)
+            cb.connect("toggled", self._on_mcp_server_toggled, name)
+            box.pack_start(cb, False, False, 0)
+            self._mcp_server_checks[name] = cb
 
         self.plugins_check = Gtk.CheckButton(label="Enable plugins")
         self.plugins_check.set_active(True)
@@ -1442,29 +1511,45 @@ class Widget(Gtk.Window):
 
     def on_toggle_mcp(self, chk):
         active = chk.get_active()
-        path = os.path.expanduser("~/.config/opencode/opencode.json")
-        try:
-            with open(path) as fh:
-                data = json.load(fh)
-            for name, cfg in (data.get("mcp") or {}).items():
-                if isinstance(cfg, dict):
-                    cfg["enabled"] = bool(active)
-            with open(path, "w") as fh:
-                json.dump(data, fh, indent=2)
-                fh.write("\\n")
-        except (OSError, ValueError):
-            pass
+        for name in _collect_mcp():
+            info = _collect_mcp().get(name)
+            if not info:
+                continue
+            _enabled, path, kind = info
+            try:
+                data = _load_jsonc(path)
+                if not isinstance(data, dict):
+                    continue
+                container = data.get("mcp", {})
+                if kind == "servers":
+                    container = container.get("servers", {})
+                if name in container:
+                    container[name]["enabled"] = bool(active)
+                    container[name].pop("disabled", None)
+                with open(path, "w") as fh:
+                    json.dump(data, fh, indent=2)
+                    fh.write("\n")
+            except (OSError, ValueError):
+                continue
 
     def _on_mcp_server_toggled(self, chk, name):
-        path = os.path.expanduser("~/.config/opencode/opencode.json")
+        info = _collect_mcp().get(name)
+        if not info:
+            return
+        _enabled, path, kind = info
         try:
-            with open(path) as fh:
-                data = json.load(fh)
-            if name in (data.get("mcp") or {}):
-                data["mcp"][name]["enabled"] = bool(chk.get_active())
+            data = _load_jsonc(path)
+            if not isinstance(data, dict):
+                return
+            container = data.get("mcp", {})
+            if kind == "servers":
+                container = container.get("servers", {})
+            if name in container:
+                container[name]["enabled"] = bool(chk.get_active())
+                container[name].pop("disabled", None)
             with open(path, "w") as fh:
                 json.dump(data, fh, indent=2)
-                fh.write("\\n")
+                fh.write("\n")
         except (OSError, ValueError):
             pass
 
