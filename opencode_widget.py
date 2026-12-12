@@ -850,6 +850,12 @@ class Widget(Gtk.Window):
         self.mic_btn.get_style_context().add_class("btn")
         self.mic_btn.connect("clicked", self.on_mic_clicked)
         row.pack_start(self.mic_btn, False, False, 0)
+
+        self.restore_btn = Gtk.Button(label="⤢")
+        self.restore_btn.set_tooltip_text("Exit minimalist mode")
+        self.restore_btn.get_style_context().add_class("btn")
+        self.restore_btn.connect("clicked", lambda *_: self.minimal_check.set_active(False))
+        row.pack_start(self.restore_btn, False, False, 0)
         row.pack_start(self.entry_overlay, True, True, 0)
 
         panel.pack_end(row, False, False, 0)
@@ -1489,6 +1495,8 @@ class Widget(Gtk.Window):
             self.resize(260, 46)
         if hasattr(self, "_drag_eb"):
             self._drag_eb.set_visible(mini)
+        if hasattr(self, "restore_btn"):
+            self.restore_btn.set_visible(mini)
 
     def on_toggle_minimalist(self, chk):
         self.minimalist = chk.get_active()
