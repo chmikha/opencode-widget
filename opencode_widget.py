@@ -901,7 +901,7 @@ class Widget(Gtk.Window):
 
         box.show_all()
         scroller = Gtk.ScrolledWindow()
-        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.NEVER)
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroller.set_kinetic_scrolling(True)
         scroller.add(box)
         scroller.show_all()
