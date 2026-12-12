@@ -633,13 +633,7 @@ class Widget(Gtk.Window):
         self.settings_btn.set_popover(self._build_settings_popover())
         self.header.pack_end(self.settings_btn, False, False, 0)
 
-        self.dashboard_btn = Gtk.MenuButton()
-        self.dashboard_btn.set_label("📊")
-        self.dashboard_btn.set_tooltip_text("Dashboard")
-        self.dashboard_btn.get_style_context().add_class("btn")
-        self.dashboard_btn.set_popover(self._build_dashboard_popover())
-        self.header.pack_end(self.dashboard_btn, False, False, 0)
-
+        pass
         self.new_btn = Gtk.Button(label="+")
         self.new_btn.set_tooltip_text("New chat")
         self.new_btn.get_style_context().add_class("btn")
@@ -1413,7 +1407,7 @@ class Widget(Gtk.Window):
         self.status_box.set_visible(not mini)
         self.scroller.set_visible(not mini)
         self.header.set_visible(not mini)
-        for btn in (self.history_btn, self.settings_btn, self.dashboard_btn, self.new_btn, self.edit_btn):
+        for btn in (self.history_btn, self.settings_btn, self.new_btn, self.edit_btn):
             btn.set_visible(not mini)
         if mini:
             self.set_size_request(260, 46)
