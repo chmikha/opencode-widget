@@ -869,6 +869,20 @@ class Widget(Gtk.Window):
         self.mcp_check.connect("toggled", self.on_toggle_mcp)
         box.pack_start(self.mcp_check, False, False, 0)
 
+        box.pack_start(Gtk.Label(label="MCP servers:"), False, False, 0)
+        self._mcp_server_checks = {}
+        try:
+            with open(os.path.expanduser("~/.config/opencode/opencode.json")) as fh:
+                data = json.load(fh)
+            for name, cfg in (data.get("mcp") or {}).items():
+                cb = Gtk.CheckButton(label=name)
+                cb.set_active(bool(cfg.get("enabled", True)))
+                cb.connect("toggled", self._on_mcp_server_toggled, name)
+                box.pack_start(cb, False, False, 0)
+                self._mcp_server_checks[name] = cb
+        except (OSError, ValueError):
+            pass
+
         self.plugins_check = Gtk.CheckButton(label="Enable plugins")
         self.plugins_check.set_active(True)
         self.plugins_check.connect("toggled", self.on_toggle_plugins)
@@ -1435,6 +1449,19 @@ class Widget(Gtk.Window):
             for name, cfg in (data.get("mcp") or {}).items():
                 if isinstance(cfg, dict):
                     cfg["enabled"] = bool(active)
+            with open(path, "w") as fh:
+                json.dump(data, fh, indent=2)
+                fh.write("\\n")
+        except (OSError, ValueError):
+            pass
+
+    def _on_mcp_server_toggled(self, chk, name):
+        path = os.path.expanduser("~/.config/opencode/opencode.json")
+        try:
+            with open(path) as fh:
+                data = json.load(fh)
+            if name in (data.get("mcp") or {}):
+                data["mcp"][name]["enabled"] = bool(chk.get_active())
             with open(path, "w") as fh:
                 json.dump(data, fh, indent=2)
                 fh.write("\\n")
